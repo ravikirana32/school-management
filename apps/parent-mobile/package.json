@@ -2,7 +2,7 @@
   "name": "@school-saas/parent-mobile",
   "version": "0.1.0",
   "private": true,
-  "main": "node_modules/expo/AppEntry.js",
+  "main": "index.js",
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
@@ -32,7 +32,10 @@
     "react": "18.3.1",
     "react-native": "0.76.6",
     "expo-linking": "~7.0.5",
-    "expo-network": "~7.0.5"
+    "expo-network": "~7.0.5",
+    "react-native-web": "~0.19.13",
+    "@expo/metro-runtime": "~4.0.1",
+    "@babel/runtime": "^7.25.0"
   },
   "devDependencies": {
     "@types/react": "~18.3.12",

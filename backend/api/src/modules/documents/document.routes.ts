@@ -1,10 +1,12 @@
-import { Router } from "express";
+import type { Prisma } from "@prisma/client";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "../../lib/prisma.js";
+import { withoutUndefined } from "../../lib/without-undefined.js";
 import { env } from "../../config/env.js";
 import { authenticate } from "../auth/auth.middleware.js";
-import { withTenantContext } from "../auth/tenant-context.js";
+import { withPlatformContext, withTenantContext } from "../auth/tenant-context.js";
 import { hasSchoolPermission } from "../auth/school-permissions.js";
 import { hasActiveSchoolMembership } from "../schools/school-config.authorization.js";
 import { createUploadUrl, verifyUploadedObject, createDownloadUrl, promoteCleanObject, deleteObject } from "./document-storage.js";
@@ -14,44 +16,54 @@ import { canTeacherAccessStudent } from "../students/teacher-student-access.js";
 
 export const documentRouter = Router();
 export const documentScanRouter = Router();
-const wrap = (fn: (req: any, res: any) => Promise<any>) => (req: any, res: any, next: any) => Promise.resolve(fn(req,res)).catch(next);
-async function scope(req:any,res:any,permission:string) {
+type DocumentRequest = Request<{ [key: string]: string; documentId: string; organizationId: string; schoolId: string; staffId: string; studentId: string; submissionId: string }>;
+type DocumentScope = { organizationId:string;schoolId:string;userId:string };
+const wrap = (fn: (req: DocumentRequest, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req as DocumentRequest,res)).catch(next);
+async function scope(req:DocumentRequest,res:Response,permission:string) {
   const organizationId=String(req.params.organizationId||""), schoolId=String(req.params.schoolId||""), userId=req.auth!.userId;
   if(!await hasActiveSchoolMembership(userId,organizationId,schoolId)){res.status(403).json({error:"Active school membership required"});return null;}
   if(!await hasSchoolPermission(userId,organizationId,schoolId,permission)){res.status(403).json({error:`Missing required permission: ${permission}`});return null;}
   return {organizationId,schoolId,userId};
 }
 const date=(v?:string)=>v?new Date(`${v}T00:00:00.000Z`):undefined;
+type DocumentKind = "student" | "staff" | "homework" | "homework-student";
+function isDocumentKind(value: unknown): value is DocumentKind {
+  return value === "student" || value === "staff" || value === "homework" || value === "homework-student";
+}
 
 // Parent access to a homework attachment is bound to the exact authenticated
 // account that accepted the consent notice, a verified active guardian, and
 // the guardian-to-student communication link for this school.
-async function hasConsentedGuardianStudentLink(tx:any,userId:string,organizationId:string,schoolId:string,studentId:string) {
+async function hasConsentedGuardianStudentLink(tx: Prisma.TransactionClient,userId:string,organizationId:string,schoolId:string,studentId:string) {
   const invitations=await tx.parentInvitation.findMany({where:{organizationId,schoolId,status:"ACCEPTED",acceptedByUserId:userId,consentAcceptedAt:{not:null},consentWithdrawnAt:null},select:{guardianId:true}});
-  const guardianIds=[...new Set(invitations.map((row:any)=>row.guardianId))];
+  const guardianIds=[...new Set(invitations.map(row=>row.guardianId))];
   if(!guardianIds.length)return false;
   const guardian=await tx.guardian.findFirst({where:{id:{in:guardianIds},userId,organizationId,schoolId,isActive:true,emailVerifiedAt:{not:null},studentLinks:{some:{organizationId,schoolId,studentId,canReceiveCommunications:true}}},select:{id:true}});
   return Boolean(guardian);
 }
 
 documentRouter.use(authenticate);
-async function createUpload(req:any,res:any,kind:"student"|"staff") {
+async function createUpload(req:DocumentRequest,res:Response,kind:"student"|"staff") {
   const permission=kind==="student"?"students.pii.read":"staff.pii.read";
   const s=await scope(req,res,permission); if(!s)return;
   if(!await hasSchoolPermission(s.userId,s.organizationId,s.schoolId,kind==="student"?"students.update":"staff.update"))return res.status(403).json({error:"Missing document upload permission"});
-  const documentTypeSchema=kind==="student"?z.enum(["BIRTH_CERTIFICATE","TRANSFER_CERTIFICATE","PHOTO","ADDRESS_PROOF","IDENTITY_PROOF","MEDICAL","PREVIOUS_MARKSHEET","CONSENT","OTHER"]):z.enum(["IDENTITY_PROOF","ADDRESS_PROOF","EDUCATION_CERTIFICATE","EXPERIENCE_LETTER","CONTRACT","APPOINTMENT_LETTER","POLICE_VERIFICATION","MEDICAL","OTHER"]);
-  const p=z.object({documentType:documentTypeSchema,displayName:z.string().trim().min(1).max(150),mimeType:z.enum(["application/pdf","image/jpeg","image/png"]),sizeBytes:z.number().int().positive().max(25*1024*1024),issuedAt:z.string().date().optional(),expiresAt:z.string().date().optional()}).refine(v=>!v.issuedAt||!v.expiresAt||v.expiresAt>=v.issuedAt).safeParse(req.body);
+  const requestSchema=z.object({displayName:z.string().trim().min(1).max(150),mimeType:z.enum(["application/pdf","image/jpeg","image/png"]),sizeBytes:z.number().int().positive().max(25*1024*1024),issuedAt:z.string().date().optional(),expiresAt:z.string().date().optional()}).refine(v=>!v.issuedAt||!v.expiresAt||v.expiresAt>=v.issuedAt);
+  const p=requestSchema.safeParse(req.body);
   if(!p.success)return res.status(400).json({error:"Invalid document upload request",details:p.error.flatten()});
+  const studentDocumentType=z.enum(["BIRTH_CERTIFICATE","TRANSFER_CERTIFICATE","PHOTO","ADDRESS_PROOF","IDENTITY_PROOF","MEDICAL","PREVIOUS_MARKSHEET","CONSENT","OTHER"]);
+  const staffDocumentType=z.enum(["IDENTITY_PROOF","ADDRESS_PROOF","EDUCATION_CERTIFICATE","EXPERIENCE_LETTER","CONTRACT","APPOINTMENT_LETTER","POLICE_VERIFICATION","MEDICAL","OTHER"]);
+  const documentTypeValid=(kind==="student"?studentDocumentType:staffDocumentType).safeParse((req.body as {documentType?:unknown}).documentType);
+  if(!documentTypeValid.success)return res.status(400).json({error:"Invalid document type",details:documentTypeValid.error.flatten()});
   const id=randomUUID(); const key=`quarantine/${s.organizationId}/${s.schoolId}/${kind}/${id}`;
   const upload=await createUploadUrl(key,p.data.mimeType,id);
   const data=await withTenantContext(prisma,s,async tx=>{
     if(kind==="student"){
       const student=await tx.student.findFirst({where:{id:req.params.studentId,organizationId:s.organizationId,schoolId:s.schoolId},select:{id:true}}); if(!student)throw Object.assign(new Error("Student not found"),{status:404});
       if(!await canTeacherAccessStudent(tx,s.userId,s.organizationId,s.schoolId,student.id))throw Object.assign(new Error("Student document access is not permitted"),{status:404});
-      const d=await tx.studentDocument.create({data:{id,organizationId:s.organizationId,schoolId:s.schoolId,studentId:student.id,documentType:p.data.documentType as any,displayName:p.data.displayName,objectKey:key,mimeType:p.data.mimeType,sizeBytes:BigInt(p.data.sizeBytes),issuedAt:date(p.data.issuedAt),expiresAt:date(p.data.expiresAt),uploadedBy:s.userId,securityStatus:"PENDING_UPLOAD"}}); return d;
+      const d=await tx.studentDocument.create({data:withoutUndefined({id,organizationId:s.organizationId,schoolId:s.schoolId,studentId:student.id,documentType:studentDocumentType.parse((req.body as {documentType?:unknown}).documentType),displayName:p.data.displayName,objectKey:key,mimeType:p.data.mimeType,sizeBytes:BigInt(p.data.sizeBytes),issuedAt:date(p.data.issuedAt),expiresAt:date(p.data.expiresAt),uploadedBy:s.userId,securityStatus:"PENDING_UPLOAD"})}); return d;
     }
     const staff=await tx.staffMember.findFirst({where:{id:req.params.staffId,organizationId:s.organizationId,schoolId:s.schoolId},select:{id:true}}); if(!staff)throw Object.assign(new Error("Staff member not found"),{status:404});
-    return tx.staffDocument.create({data:{id,organizationId:s.organizationId,schoolId:s.schoolId,staffMemberId:staff.id,documentType:p.data.documentType as any,displayName:p.data.displayName,objectKey:key,mimeType:p.data.mimeType,sizeBytes:BigInt(p.data.sizeBytes),issuedAt:date(p.data.issuedAt),expiresAt:date(p.data.expiresAt),uploadedBy:s.userId,securityStatus:"PENDING_UPLOAD"}});
+    return tx.staffDocument.create({data:withoutUndefined({id,organizationId:s.organizationId,schoolId:s.schoolId,staffMemberId:staff.id,documentType:staffDocumentType.parse((req.body as {documentType?:unknown}).documentType),displayName:p.data.displayName,objectKey:key,mimeType:p.data.mimeType,sizeBytes:BigInt(p.data.sizeBytes),issuedAt:date(p.data.issuedAt),expiresAt:date(p.data.expiresAt),uploadedBy:s.userId,securityStatus:"PENDING_UPLOAD"})});
   });
   await withTenantContext(prisma,s,tx=>tx.auditLog.create({data:{actorUserId:s.userId,organizationId:s.organizationId,schoolId:s.schoolId,action:`${kind}.document.upload.initiated`,resourceType:kind==="student"?"StudentDocument":"StaffDocument",resourceId:id,outcome:"SUCCESS"}}));
   return res.status(201).json({data:{id:data.id,objectKey:key,upload,expiresInSeconds:300,securityStatus:"PENDING_UPLOAD",maxBytes:25*1024*1024,uploadMethod:"POST"}});
@@ -97,13 +109,13 @@ documentRouter.post("/:organizationId/:schoolId/documents/student/:studentId/upl
 documentRouter.post("/:organizationId/:schoolId/documents/staff/:staffId/upload",wrap((req,res)=>createUpload(req,res,"staff")));
 
 documentRouter.post("/:organizationId/:schoolId/documents/:documentId/complete",wrap(async(req,res)=>{
-  const kind=req.body?.kind; if(!["student","staff","homework","homework-student"].includes(kind))return res.status(400).json({error:"kind must be student, staff, homework or homework-student"}); const organizationId=String(req.params.organizationId||""),schoolId=String(req.params.schoolId||""),userId=req.auth!.userId; let s:any;if(kind==="homework-student"){const link=await withPlatformContext(prisma,tx=>tx.studentAccountLink.findFirst({where:{organizationId,schoolId,userId,isActive:true,student:{status:"ACTIVE"}},select:{studentId:true}}));if(!link)return res.status(403).json({error:"Active student account link required"});s={organizationId,schoolId,userId};}else{s=await scope(req,res,kind==="staff"?"staff.pii.read":kind==="homework"?"parent.homework.read":"students.pii.read");if(!s)return;}if(kind!=="homework"&&kind!=="homework-student"&&!await hasSchoolPermission(s.userId,s.organizationId,s.schoolId,kind==="staff"?"staff.update":"students.update"))return res.status(403).json({error:"Missing document completion permission"});
+  const kind: unknown=req.body?.kind; if(!isDocumentKind(kind))return res.status(400).json({error:"kind must be student, staff, homework or homework-student"}); const organizationId=String(req.params.organizationId||""),schoolId=String(req.params.schoolId||""),userId=req.auth!.userId; let s:DocumentScope;if(kind==="homework-student"){const link=await withPlatformContext(prisma,tx=>tx.studentAccountLink.findFirst({where:{organizationId,schoolId,userId,isActive:true,student:{status:"ACTIVE"}},select:{studentId:true}}));if(!link)return res.status(403).json({error:"Active student account link required"});s={organizationId,schoolId,userId};}else{const resolvedScope=await scope(req,res,kind==="staff"?"staff.pii.read":kind==="homework"?"parent.homework.read":"students.pii.read");if(!resolvedScope)return;s=resolvedScope;}if(kind!=="homework"&&kind!=="homework-student"&&!await hasSchoolPermission(s.userId,s.organizationId,s.schoolId,kind==="staff"?"staff.update":"students.update"))return res.status(403).json({error:"Missing document completion permission"});
   const result=await withTenantContext(prisma,s,async tx=>{
     const doc=kind==="student"?await tx.studentDocument.findFirst({where:{id:req.params.documentId,organizationId:s.organizationId,schoolId:s.schoolId}}):kind==="staff"?await tx.staffDocument.findFirst({where:{id:req.params.documentId,organizationId:s.organizationId,schoolId:s.schoolId}}):await tx.homeworkSubmissionAttachment.findFirst({where:{id:req.params.documentId,organizationId:s.organizationId,schoolId:s.schoolId},include:{submission:{select:{studentId:true,homeworkAssignment:{select:{status:true}}}}}});
     if(!doc)return null;
-    if(kind==="student"&&!await canTeacherAccessStudent(tx,s.userId,s.organizationId,s.schoolId,(doc as any).studentId))return null;
-    if(kind==="homework") {if(!await hasConsentedGuardianStudentLink(tx,s.userId,s.organizationId,s.schoolId,(doc as any).submission.studentId)||(doc as any).submission.homeworkAssignment.status!=="PUBLISHED")return null;}
-    if(kind==="homework-student") {const link=await withPlatformContext(prisma,ctx=>ctx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,userId:s.userId,isActive:true,student:{status:"ACTIVE"}},select:{studentId:true}}));if(!link||(doc as any).submission.studentId!==link.studentId||(doc as any).submission.homeworkAssignment.status!=="PUBLISHED")return null;}
+    if(kind==="student"&&!await canTeacherAccessStudent(tx,s.userId,s.organizationId,s.schoolId,(doc as Prisma.StudentDocumentGetPayload<object>).studentId))return null;
+    if(kind==="homework") {const attachment=doc as Prisma.HomeworkSubmissionAttachmentGetPayload<{include:{submission:{select:{studentId:true;homeworkAssignment:{select:{status:true}}}}}}>;if(!await hasConsentedGuardianStudentLink(tx,s.userId,s.organizationId,s.schoolId,attachment.submission.studentId)||attachment.submission.homeworkAssignment.status!=="PUBLISHED")return null;}
+    if(kind==="homework-student") {const attachment=doc as Prisma.HomeworkSubmissionAttachmentGetPayload<{include:{submission:{select:{studentId:true;homeworkAssignment:{select:{status:true}}}}}}>;const link=await withPlatformContext(prisma,ctx=>ctx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,userId:s.userId,isActive:true,student:{status:"ACTIVE"}},select:{studentId:true}}));if(!link||attachment.submission.studentId!==link.studentId||attachment.submission.homeworkAssignment.status!=="PUBLISHED")return null;}
     if(doc.securityStatus!=="PENDING_UPLOAD")throw Object.assign(new Error("Document is not awaiting upload completion"),{status:409});
     const head=await verifyUploadedObject(doc.objectKey);
     if(!validDocumentObjectMetadata({expectedId:doc.id,expectedSize:Number(doc.sizeBytes),expectedMime:doc.mimeType||"",actualId:head.documentId,actualSize:head.sizeBytes,actualMime:head.mimeType})){await deleteObject(doc.objectKey);throw Object.assign(new Error("Uploaded object metadata does not match the authorized upload"),{status:400});}
@@ -119,10 +131,10 @@ documentRouter.post("/:organizationId/:schoolId/documents/:documentId/complete",
 
 documentRouter.get("/:organizationId/:schoolId/documents/:documentId/download",wrap(async(req,res)=>{
   const kind=req.query.kind==="staff"?"staff":req.query.kind==="homework"?"homework":"student";
-  const permission=kind==="staff"?"staff.pii.read":kind==="homework"?"parent.homework.read":kind==="homework-student"?"students.read":"students.pii.read";
-  let s:any;
+  const permission=kind==="staff"?"staff.pii.read":kind==="homework"?"parent.homework.read":"students.pii.read";
+  let s:DocumentScope;
   if(kind==="homework") {const organizationId=String(req.params.organizationId||""),schoolId=String(req.params.schoolId||""),userId=req.auth!.userId;if(!await hasActiveSchoolMembership(userId,organizationId,schoolId)){res.status(403).json({error:"Active school membership required"});return;}if(!await hasSchoolPermission(userId,organizationId,schoolId,"parent.homework.read")&&!await hasSchoolPermission(userId,organizationId,schoolId,"homework.read")&&!await hasSchoolPermission(userId,organizationId,schoolId,"academics.manage")){res.status(403).json({error:"Homework permission required"});return;}s={organizationId,schoolId,userId};}
-  else {s=await scope(req,res,permission);if(!s)return;}
+  else {const resolvedScope=await scope(req,res,permission);if(!resolvedScope)return;s=resolvedScope;}
   const doc=await withTenantContext(prisma,s,async tx=>{
     if(kind==="student") {
       const document = await tx.studentDocument.findFirst({where:{id:req.params.documentId,organizationId:s.organizationId,schoolId:s.schoolId}});
@@ -150,7 +162,7 @@ documentRouter.get("/:organizationId/:schoolId/documents/:documentId/download",w
 // Scanner callback is mounted separately from user-authenticated routes and protected by HMAC.
 documentScanRouter.post("/internal/documents/:documentId/scan-result",wrap(async(req,res)=>{
   if(!env.DOCUMENT_SCAN_WEBHOOK_SECRET)return res.status(503).json({error:"Document scanner callback is not configured"});
-  const signature=String(req.get("x-document-scan-signature")||"");const timestamp=String(req.get("x-document-scan-timestamp")||"");const raw=(req as any).rawBody as Buffer|undefined;
+  const signature=String(req.get("x-document-scan-signature")||"");const timestamp=String(req.get("x-document-scan-timestamp")||"");const raw=(req as Request & {rawBody?:Buffer}).rawBody;
   if(!raw)return res.status(400).json({error:"Raw request body required"});
   if(!verifyDocumentScanSignature(raw,signature,env.DOCUMENT_SCAN_WEBHOOK_SECRET,timestamp))return res.status(401).json({error:"Invalid scanner signature"});
   const p=z.object({kind:z.enum(["student","staff","homework","school-logo","refund-evidence","admission"]),verdict:z.enum(["CLEAN","REJECTED"]),objectKey:z.string().min(1),detectedMimeType:z.string().min(1).max(120),scanReference:z.string().min(1).max(200)}).safeParse(req.body);if(!p.success)return res.status(400).json({error:"Invalid scan result"});

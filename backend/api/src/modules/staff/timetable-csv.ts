@@ -32,10 +32,12 @@ export function parseTimetableCsv(input: string): { rows: CsvRow[]; errors: { ro
   }
   if (quoted) return { rows: [], errors: [{ row: records.length + 1, message: "Unclosed quoted field" }] };
   if (field.length || row.length || afterQuote) finishRow();
-  while (records.length && records[records.length - 1].every(v => !v.trim())) records.pop();
+  while (records.length && records.at(-1)?.every(v => !v.trim())) records.pop();
   if (!records.length) return { rows: [], errors: [{ row: 1, message: "CSV is empty" }] };
   const expected = [...TIMETABLE_CSV_HEADERS];
-  const headers = records[0].map(v => v.trim());
+  const firstRecord = records[0];
+  if (!firstRecord) return { rows: [], errors: [{ row: 1, message: "CSV is empty" }] };
+  const headers = firstRecord.map(v => v.trim());
   if (headers.length !== expected.length || headers.some((v, i) => v !== expected[i]))
     return { rows: [], errors: [{ row: 1, message: `Headers must exactly match: ${expected.join(",")}` }] };
   if (records.length === 1) return { rows: [], errors: [{ row: 2, message: "CSV must contain at least one data row" }] };
@@ -44,7 +46,7 @@ export function parseTimetableCsv(input: string): { rows: CsvRow[]; errors: { ro
   records.slice(1).forEach((values, index) => {
     const line = index + 2;
     if (values.length !== expected.length) { errors.push({ row: line, message: `Expected ${expected.length} columns, received ${values.length}` }); return; }
-    const value = Object.fromEntries(expected.map((key, i) => [key, values[i].trim()])) as CsvRow;
+    const value = Object.fromEntries(expected.map((key, i) => [key, values[i]?.trim() ?? ""])) as CsvRow;
     if (expected.slice(0, 7).some(key => !value[key])) { errors.push({ row: line, message: "Required fields cannot be blank" }); return; }
     rows.push(value);
   });

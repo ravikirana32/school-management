@@ -8,7 +8,7 @@ const statuses=["DRAFT","SUBMITTED","UNDER_REVIEW","DOCUMENTS_PENDING","APPROVED
 function csvCell(v:unknown){const s=String(v??"");return `"${s.replace(/"/g,'""')}"`;}
 function downloadCsv(filename:string,rows:Record<string,unknown>[]){if(!rows.length)return;const keys=[...new Set(rows.flatMap(r=>Object.keys(r)))];const csv=[keys.map(csvCell).join(","),...rows.map(r=>keys.map(k=>csvCell(r[k])).join(","))].join("\r\n");const blob=new Blob(["\uFEFF",csv],{type:"text/csv;charset=utf-8"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=filename;a.click();URL.revokeObjectURL(url);}
 export function AdmissionsCommunicationsReportsWorkspace(){
- const session=useSchoolAdminSession();const {api,org,school,request,can,years}=session;
+ const session=useSchoolAdminSession();const {api,org,school,request,years}=session;
  const [applications,setApplications]=useState<ApplicationRow[]>([]),[communications,setCommunications]=useState<CommunicationRow[]>([]),[delivery,setDelivery]=useState<Record<string,DeliverySummary>>({});
  const [statusFilter,setStatusFilter]=useState("ALL"),[yearFilter,setYearFilter]=useState("ALL"),[gradeFilter,setGradeFilter]=useState("ALL"),[from,setFrom]=useState(""),[to,setTo]=useState(""),[search,setSearch]=useState("");
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[loadedAt,setLoadedAt]=useState("");
@@ -20,7 +20,7 @@ export function AdmissionsCommunicationsReportsWorkspace(){
    if(!c.ok)throw new Error(cd.error||`Communications request failed (${c.status})`);
    const appRows=Array.isArray(ad.data)?ad.data:[];const commRows=Array.isArray(cd.data)?cd.data:[];setApplications(appRows);setCommunications(commRows);setLoadedAt(new Date().toISOString());
    const published=commRows.filter((r:CommunicationRow)=>r.status==="PUBLISHED").slice(0,30);
-   const summaries=await Promise.all(published.map(async(r:CommunicationRow)=>{try{const response=await request(`${root}/parents/communications/${encodeURIComponent(r.id)}/delivery-summary`);const payload=await response.json().catch(()=>({}));if(response.ok&&payload.data)return [r.id,payload.data as DeliverySummary] as const;}catch{}return null;}));
+   const summaries=await Promise.all(published.map(async(r:CommunicationRow)=>{try{const response=await request(`${root}/parents/communications/${encodeURIComponent(r.id)}/delivery-summary`);const payload=await response.json().catch(()=>({}));if(response.ok&&payload.data)return [r.id,payload.data as DeliverySummary] as const;}catch{return null;}return null;}));
    const next:Record<string,DeliverySummary>={};for(const s of summaries)if(s)next[s[0]]=s[1];setDelivery(next);
  }catch(e){setError(e instanceof Error?e.message:"Unable to load admissions reports");}finally{setBusy(false);}},[org,school,root,request]);
  useEffect(()=>{void load();},[load]);

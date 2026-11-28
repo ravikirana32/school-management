@@ -16,8 +16,8 @@ describe("cross-layer suppression key rotation lifecycle", () => {
     expect(JSON.stringify(aliases)).not.toContain("parent@example.com");
   });
   it("blocks delivery when any configured key alias is active", () => {
-    expect(hasActiveSuppressionHashAlias(aliases, [{ ...aliases[1], status: "ACTIVE" }])).toBe(true);
-    expect(hasActiveSuppressionHashAlias(aliases, [{ ...aliases[1], status: "RELEASED" }])).toBe(false);
+    expect(hasActiveSuppressionHashAlias(aliases, [{ ...aliases[1]!, status: "ACTIVE" }])).toBe(true);
+    expect(hasActiveSuppressionHashAlias(aliases, [{ ...aliases[1]!, status: "RELEASED" }])).toBe(false);
   });
   it("maps bounce and complaint to terminal delivery states", () => {
     expect(toNotificationDeliveryEventType("email.bounced")).toBe("BOUNCED");

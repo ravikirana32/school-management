@@ -9,7 +9,7 @@ const checks = [
   ['API build is part of build gate', /@school-saas\/api build/],
   ['all nine applications have typecheck and build gates', /Typecheck API and all nine applications[\s\S]*@school-saas\/driver-mobile typecheck[\s\S]*Build API and all nine applications[\s\S]*@school-saas\/driver-mobile build/],
   ['production Compose configuration validation exists', /docker compose --env-file \.env\.prod -f docker-compose\.prod\.yml config --quiet/],
-  ['filesystem security scan gate exists', /trivy-action[\s\S]*CRITICAL,HIGH[\s\S]*exit-code: "1"/],
+  ['filesystem security scan gate exists', /trivy-action[\s\S]*CRITICAL,HIGH[\s\S]*exit-code: ['"]1['"]/],
 ];
 let pass = 0;
 for (const [label, pattern] of checks) {

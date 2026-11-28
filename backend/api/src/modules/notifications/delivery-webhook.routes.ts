@@ -52,9 +52,9 @@ notificationDeliveryWebhookRouter.post("/:provider", async (req: Request, res: R
     const result = await withTenantContext(prisma, { organizationId: outbox.organizationId, schoolId: outbox.schoolId }, async tx => {
       const existing = await tx.notificationDeliveryEvent.findUnique({ where: { provider_providerEventId: { provider, providerEventId: event.id } }, select: { payloadSha256: true } });
       if (existing) return existing.payloadSha256 === payloadSha256 ? { duplicate: true as const } : { conflict: true as const };
-      await tx.notificationDeliveryEvent.create({ data: { provider, providerEventId: event.id, contractVersion: event.contractVersion, eventType, outboxId: outbox.id, organizationId: outbox.organizationId, schoolId: outbox.schoolId, providerMessageId: event.data.messageId, occurredAt: new Date(event.occurredAt), payloadSha256 } });
+      await tx.notificationDeliveryEvent.create({ data: { provider, providerEventId: event.id, contractVersion: event.contractVersion, eventType, outboxId: outbox.id, organizationId: outbox.organizationId, schoolId: outbox.schoolId, ...(event.data.messageId !== undefined ? { providerMessageId: event.data.messageId } : {}), occurredAt: new Date(event.occurredAt), payloadSha256 } });
       if (shouldApplyNotificationDeliveryEvent(outbox.status, outbox.lastProviderEventAt, eventType, new Date(event.occurredAt))) {
-        await tx.notificationOutbox.update({ where: { id: outbox.id }, data: { status: eventType, providerMessageId: event.data.messageId, lastProviderEventAt: new Date(event.occurredAt), ...(eventType === "DELIVERED" ? { deliveredAt: new Date(event.occurredAt) } : {}) } });
+        await tx.notificationOutbox.update({ where: { id: outbox.id }, data: { status: eventType, ...(event.data.messageId !== undefined ? { providerMessageId: event.data.messageId } : {}), lastProviderEventAt: new Date(event.occurredAt), ...(eventType === "DELIVERED" ? { deliveredAt: new Date(event.occurredAt) } : {}) } });
         await tx.hostelLeaveNotificationEvent.updateMany({ where: { notificationOutboxId: outbox.id }, data: { status: eventType, ...(eventType === "DELIVERED" ? { deliveredAt: new Date(event.occurredAt), lastError: null } : { lastError: `Email provider event: ${eventType}` }) } });
       }
       let suppressionCreated = false;
@@ -66,10 +66,11 @@ notificationDeliveryWebhookRouter.post("/:provider", async (req: Request, res: R
           if (!existingAlias) {
             const reason = eventType === "BOUNCED" ? "BOUNCE" : "COMPLAINT";
             const inserted = await tx.$queryRaw<Array<{ id: string }>>`INSERT INTO "NotificationEmailSuppression" ("id", "organizationId", "schoolId", "emailHash", "hashVersion", "reason", "status", "sourceEventId", "createdBy") VALUES (${randomUUID()}, ${outbox.organizationId}, ${outbox.schoolId}, ${outbox.recipientEmailHash}, ${outbox.recipientEmailHashVersion}, ${reason}, 'ACTIVE', ${event.id}, 'SYSTEM_NOTIFICATION_PROVIDER') ON CONFLICT ("organizationId", "schoolId", "emailHash") WHERE "status" = 'ACTIVE' DO NOTHING RETURNING "id"`;
-            if (inserted.length) {
+            const insertedSuppression = inserted[0];
+            if (insertedSuppression) {
               suppressionCreated = true;
-              await tx.notificationEmailSuppressionHashAlias.create({ data: { id: randomUUID(), organizationId: outbox.organizationId, schoolId: outbox.schoolId, suppressionId: inserted[0].id, hashVersion: outbox.recipientEmailHashVersion, emailHash: outbox.recipientEmailHash, status: "ACTIVE" } });
-              await tx.notificationEmailSuppressionAudit.create({ data: { id: randomUUID(), organizationId: outbox.organizationId, schoolId: outbox.schoolId, suppressionId: inserted[0].id, actorUserId: null, action: "CREATED", reason: `Provider ${eventType.toLowerCase()} event ${event.id}` } });
+              await tx.notificationEmailSuppressionHashAlias.create({ data: { id: randomUUID(), organizationId: outbox.organizationId, schoolId: outbox.schoolId, suppressionId: insertedSuppression.id, hashVersion: outbox.recipientEmailHashVersion, emailHash: outbox.recipientEmailHash, status: "ACTIVE" } });
+              await tx.notificationEmailSuppressionAudit.create({ data: { id: randomUUID(), organizationId: outbox.organizationId, schoolId: outbox.schoolId, suppressionId: insertedSuppression.id, actorUserId: null, action: "CREATED", reason: `Provider ${eventType.toLowerCase()} event ${event.id}` } });
             }
           }
         }

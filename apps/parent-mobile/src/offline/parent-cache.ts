@@ -42,7 +42,9 @@ export async function writeParentAccountCache<T>(email: string, kind: string, va
   try {
     const parsed: unknown = JSON.parse(await SecureStore.getItemAsync(accountCacheIndexKey(email)) || "[]");
     if (Array.isArray(parsed)) index = parsed.filter((item): item is string => typeof item === "string");
-  } catch {}
+  } catch {
+    index = [];
+  }
   const next = [...new Set([...index, key])].slice(-100);
   await SecureStore.setItemAsync(accountCacheIndexKey(email), JSON.stringify(next));
 }
@@ -73,7 +75,9 @@ export async function clearParentAccountCache(email: string, kind: string) {
   try {
     const parsed: unknown = JSON.parse(await SecureStore.getItemAsync(indexKey) || "[]");
     if (Array.isArray(parsed)) index = parsed.filter((item): item is string => typeof item === "string");
-  } catch {}
+  } catch {
+    index = [];
+  }
   await SecureStore.setItemAsync(indexKey, JSON.stringify(index.filter(item => item !== key)));
 }
 
@@ -129,7 +133,9 @@ export async function clearParentCache(email: string, organizationId?: string, s
     try {
       const parsed: unknown = JSON.parse(await SecureStore.getItemAsync(accountIndexKey) || "[]");
       if (Array.isArray(parsed)) accountKeys = parsed.filter((item): item is string => typeof item === "string");
-    } catch {}
+    } catch {
+      accountKeys = [];
+    }
     await Promise.all(accountKeys.map(key => SecureStore.deleteItemAsync(key)));
     await SecureStore.deleteItemAsync(accountIndexKey);
   }

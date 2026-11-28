@@ -32,8 +32,8 @@ describe("P13 attendance concurrency invariants", () => {
     expect(rows.filter(r=>r.status==="PENDING")).toHaveLength(1);
   });
   it("requires stale session transitions to fail compare-and-set", () => {
-    const persistedState = "OPEN";
-    const expectedState = "DRAFT";
+    const persistedState: string = "OPEN";
+    const expectedState: string = "DRAFT";
     expect(persistedState === expectedState).toBe(false);
   });
 });

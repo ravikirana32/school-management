@@ -60,7 +60,9 @@ export async function writeTeacherAccountSnapshot(email: string, kind: string, v
   try {
     const parsed: unknown = JSON.parse(await SecureStore.getItemAsync(snapshotIndexKey(email)) || "[]");
     if (Array.isArray(parsed)) index = parsed.filter((item): item is string => typeof item === "string");
-  } catch {}
+  } catch {
+    index = [];
+  }
   await SecureStore.setItemAsync(snapshotIndexKey(email), JSON.stringify([...new Set([...index, key])].slice(-100)));
 }
 export async function readTeacherAccountSnapshot<T>(email: string, kind: string): Promise<T | null> {

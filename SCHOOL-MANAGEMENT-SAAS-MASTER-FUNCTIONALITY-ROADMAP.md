@@ -141,6 +141,14 @@ This is a dependency-aware sequence, not a commitment to rewrite each module. Ke
 **Roles/apps:** Engineering/Operations; all nine apps and the API.  
 **Exit:** lockfile/frozen install, semantic checks, builds, Prisma/client generation and clean/upgraded migration evidence. The currently running local stack is a smoke baseline, not a substitute.
 
+**Latest execution evidence (2026-11-28): COMPLETE — Phase 0 exit criteria are met.**
+
+- **Passed:** pinned pnpm 9.15.0 lockfile diagnostic and P501 verifier (27/27); frozen workspace install; Prisma schema validation and client generation; P505 verifier (35/35); all workspace typechecks; and production builds for all nine app workspaces plus the API.
+- **Passed:** API suite (74 files / 382 tests) with local dummy test credentials; the other workspace test suites passed in the workspace run. The initial sandbox run could not bind test servers, so the API suite was rerun outside the sandbox. After the final API typing changes, all 74 API test files / 382 tests passed again.
+- **Passed:** clean deploy of all 163 current migrations and an upgrade from 162 to 163 on disposable PostgreSQL 16. Both used isolated databases; the application database was not changed.
+- **Passed:** workspace typecheck, production builds for all nine app workspaces plus the API, and workspace lint. API lint now has zero errors, including zero `no-explicit-any` errors; other workspace lint tasks have warnings only. No lint or TypeScript strictness was disabled or weakened.
+- **Gate:** the remaining 270 API lint errors have been resolved with explicit domain, Prisma, request, and result types. Phase 0 is closed; Phase 1 may proceed according to the sequence below.
+
 ### Phase 1 — Tenant identity, authorization and session safety
 
 **Scope:** GAP-04; organization/school membership, role permission matrix, session/revocation, MFA flag policy, API and worker scope.  

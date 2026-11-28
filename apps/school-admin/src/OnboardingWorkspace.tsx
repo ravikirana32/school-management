@@ -2,6 +2,21 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useSchoolAdminSession } from "./SchoolAdminSession";
 
 type ChecklistItem = { key: string; title: string; description: string; remediation?: string; complete: boolean; actionTab: "profile" | "academic" | "calendar" | "working" | "policies" | "curriculum" | "timetable" | "fees"; prerequisites: string[] };
+type OnboardingReadinessCheck = { key: string; complete?: boolean; prerequisites?: string[]; description?: string; remediation?: string };
+type OnboardingAssignment = { taskKey: string; assignedToUserId: string };
+
+function isReadinessCheck(value: unknown): value is OnboardingReadinessCheck {
+  if (typeof value !== "object" || value === null || !("key" in value) || typeof value.key !== "string") return false;
+  return (!("complete" in value) || typeof value.complete === "boolean")
+    && (!("description" in value) || typeof value.description === "string")
+    && (!("remediation" in value) || typeof value.remediation === "string")
+    && (!("prerequisites" in value) || (Array.isArray(value.prerequisites) && value.prerequisites.every(item => typeof item === "string")));
+}
+function isOnboardingAssignment(value: unknown): value is OnboardingAssignment {
+  if (typeof value !== "object" || value === null) return false;
+  return "taskKey" in value && typeof value.taskKey === "string"
+    && "assignedToUserId" in value && typeof value.assignedToUserId === "string";
+}
 
 /** Parse RFC-4180-style CSV fields, including quoted commas, escaped quotes and line breaks. */
 function parseCsv(text: string): string[][] {
@@ -9,10 +24,10 @@ function parseCsv(text: string): string[][] {
   for (let index = 0; index < text.length; index++) {
     const char = text[index];
     if (quoted) {
-      if (char === '\"' && text[index + 1] === '\"') { field += '\"'; index++; }
-      else if (char === '\"') quoted = false;
+      if (char === '"' && text[index + 1] === '"') { field += '"'; index++; }
+      else if (char === '"') quoted = false;
       else field += char;
-    } else if (char === '\"' && field.length === 0) quoted = true;
+    } else if (char === '"' && field.length === 0) quoted = true;
     else if (char === ',') { row.push(field); field = ""; }
     else if (char === '\n' || char === '\r') {
       if (char === '\r' && text[index + 1] === '\n') index++;
@@ -70,13 +85,15 @@ export function OnboardingWorkspace({ onNavigate }: { onNavigate: (tab: string) 
       const serverProgress = await read("/onboarding-progress").catch(() => null);
       const assignments = await read("/onboarding-assignments").catch(() => null);
       if (Array.isArray(assignments?.members)) setAssignmentMembers(assignments.members);
-      if (Array.isArray(assignments?.assignments)) setAssignmentMap(Object.fromEntries(assignments.assignments.map((row: any) => [row.taskKey, row.assignedToUserId])));
+      const assignmentRows: unknown[] = Array.isArray(assignments?.assignments) ? assignments.assignments : [];
+      setAssignmentMap(Object.fromEntries(assignmentRows.filter(isOnboardingAssignment).map(row => [row.taskKey, row.assignedToUserId])));
       setAssignmentError(assignments ? "" : "Task assignments are unavailable for this account or API version.");
       const serverStepKey = typeof serverProgress?.currentStepKey === "string" ? serverProgress.currentStepKey : null;
-      const checkMap = new Map((Array.isArray(readiness?.checks) ? readiness.checks : []).map((check: any) => [check.key, check]));
+      const checks: OnboardingReadinessCheck[] = Array.isArray(readiness?.checks) ? readiness.checks.filter(isReadinessCheck) : [];
+      const checkMap = new Map<string, OnboardingReadinessCheck>(checks.map(check => [check.key, check] as const));
       const isComplete = (key: string) => Boolean(checkMap.get(key)?.complete);
-      const details = (key: string) => checkMap.get(key) || {};
-      const prerequisites = (key: string, fallback: string[]) => Array.isArray(details(key).prerequisites) ? details(key).prerequisites : fallback;
+      const details = (key: string): OnboardingReadinessCheck => checkMap.get(key) ?? { key };
+      const prerequisites = (key: string, fallback: string[]) => { const value = details(key).prerequisites; return Array.isArray(value) ? value : fallback; };
       setServerNextIncompleteKey(typeof readiness?.nextIncompleteKey === "string" ? readiness.nextIncompleteKey : null);
       setItems([
         { key: "profile", title: "Complete school identity", description: details("profile").description || "Display and legal name, location and school identity details.", remediation: details("profile").remediation, complete: isComplete("profile"), actionTab: "profile", prerequisites: prerequisites("profile", []) },

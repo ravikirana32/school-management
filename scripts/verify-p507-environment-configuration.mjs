@@ -40,7 +40,8 @@ check('production compose has Redis health-gated API dependencies',()=>assert.ma
 check('production compose uses file-based secrets for PostgreSQL and Redis',()=>assert.match(prodCompose,/POSTGRES_PASSWORD_FILE:[\s\S]*?secrets:\s*\[postgres_password\]/)&&assert.match(prodCompose,/requirepass[\s\S]*?secrets:\s*\[redis_password\]/));
 check('production environment checker exists and is registered',()=>assert.ok(fs.existsSync(path.join(root,'scripts/ops/check-production-env.mjs'))&&JSON.parse(read('package.json')).scripts['ops:check-production-env']));
 check('P507 verifier script is registered in root package',()=>assert.equal(JSON.parse(read('package.json')).scripts['verify:p507'],'node scripts/verify-p507-environment-configuration.mjs'));
-check('master gap register mirrored byte-identically',()=>assert.equal(fs.readFileSync(path.join(root,'MASTER-OPEN-GAPS-REGISTER.md'),'utf8'),fs.readFileSync(path.join(root,'docs/MASTER-OPEN-GAPS-REGISTER.md'),'utf8')));
+check('canonical master gap register exists under docs',()=>assert.ok(fs.existsSync(path.join(root,'docs/MASTER-OPEN-GAPS-REGISTER.md'))));
+check('duplicate root master gap register is absent',()=>assert.ok(!fs.existsSync(path.join(root,'MASTER-OPEN-GAPS-REGISTER.md'))));
 const report={phase:'P507',title:'Environment & Configuration Stabilization',total:checks.length,passed:checks.filter(c=>c.pass).length,failed:checks.filter(c=>!c.pass).length,checks,environmentKeyCounts:{development:devKeys.size,production:prodKeys.size},finding:'Static source/configuration verification only. Does not prove deployed environment, secret values, Docker runtime, or application builds.'};
 fs.mkdirSync(path.join(root,'docs/phases/P507'),{recursive:true});
 fs.writeFileSync(path.join(root,'docs/phases/P507/P507-VERIFICATION.json'),JSON.stringify(report,null,2)+'\n');

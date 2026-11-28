@@ -1,4 +1,4 @@
-import Redis from "ioredis";
+import { Redis } from "ioredis";
 import { buildNotificationRateLimitKey } from "./notification-rate-limit-key.js";
 import { env } from "../../config/env.js";
 

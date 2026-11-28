@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 
 // All amounts are normalized to integer paise before balancing. The service is
@@ -24,7 +25,7 @@ function monthBounds(date: Date) {
   return { key: `${year}-${String(month + 1).padStart(2, "0")}`, start, end };
 }
 
-export async function ensureSchoolAccountingSetup(tx: any, scope: { organizationId: string; schoolId: string }, at = new Date()) {
+export async function ensureSchoolAccountingSetup(tx: Prisma.TransactionClient, scope: { organizationId: string; schoolId: string }, at = new Date()) {
   for (const account of DEFAULT_ACCOUNTS) {
     await tx.accountingAccount.upsert({
       where: { schoolId_accountCode: { schoolId: scope.schoolId, accountCode: account.accountCode } },
@@ -41,7 +42,7 @@ export async function ensureSchoolAccountingSetup(tx: any, scope: { organization
   return { period };
 }
 
-export async function postSchoolJournal(tx: any, args: {
+export async function postSchoolJournal(tx: Prisma.TransactionClient, args: {
   organizationId: string; schoolId: string; actorUserId: string; sourceType: string; sourceId: string;
   postingDate: Date; currency: string; description: string;
   lines: Array<{ accountCode: string; debit?: string | number; credit?: string | number; memo?: string }>;
@@ -69,7 +70,7 @@ export async function postSchoolJournal(tx: any, args: {
   const accounts = await tx.accountingAccount.findMany({
     where: { organizationId, schoolId, accountCode: { in: [...new Set(normalized.map(line => line.accountCode))] }, isActive: true },
   });
-  const byCode = new Map(accounts.map((account: any) => [account.accountCode, account]));
+  const byCode = new Map(accounts.map(account => [account.accountCode, account.id] as const));
   if (byCode.size !== new Set(normalized.map(line => line.accountCode)).size) throw new Error("ACCOUNTING_ACCOUNT_NOT_CONFIGURED");
 
   const entry = await tx.accountingJournalEntry.create({
@@ -79,8 +80,9 @@ export async function postSchoolJournal(tx: any, args: {
       sourceType: args.sourceType, sourceId: args.sourceId, postingDate: args.postingDate,
       currency: args.currency, description: args.description, status: "POSTED", createdBy: args.actorUserId,
       lines: { create: normalized.map(line => ({
-        organizationId, schoolId, accountId: (byCode.get(line.accountCode) as any).id,
-        lineNumber: line.lineNumber, debit: fromMinorUnits(line.debit), credit: fromMinorUnits(line.credit), memo: line.memo,
+        organizationId, schoolId,
+        account: { connect: { id_organizationId_schoolId: { id: byCode.get(line.accountCode)!, organizationId, schoolId } } },
+        lineNumber: line.lineNumber, debit: fromMinorUnits(line.debit), credit: fromMinorUnits(line.credit), memo: line.memo ?? null,
       })) },
     }, include: { lines: true },
   });
@@ -92,21 +94,21 @@ export async function postSchoolJournal(tx: any, args: {
   return entry;
 }
 
-export async function postFeeCharge(tx: any, args: { organizationId: string; schoolId: string; actorUserId: string; chargeId: string; amount: string | number; currency: string; postingDate: Date }) {
+export async function postFeeCharge(tx: Prisma.TransactionClient, args: { organizationId: string; schoolId: string; actorUserId: string; chargeId: string; amount: string | number; currency: string; postingDate: Date }) {
   const amount = toMinorUnits(args.amount);
   return postSchoolJournal(tx, { ...args, sourceType: "FEE_CHARGE", sourceId: args.chargeId, description: `Fee charge ${args.chargeId}`, lines: [
     { accountCode: "1100", debit: fromMinorUnits(amount), memo: "Student fee receivable" },
     { accountCode: "4000", credit: fromMinorUnits(amount), memo: "Recognized school fee revenue" },
   ] });
 }
-export async function postFeePayment(tx: any, args: { organizationId: string; schoolId: string; actorUserId: string; paymentId: string; amount: string | number; currency: string; postingDate: Date }) {
+export async function postFeePayment(tx: Prisma.TransactionClient, args: { organizationId: string; schoolId: string; actorUserId: string; paymentId: string; amount: string | number; currency: string; postingDate: Date }) {
   const amount = toMinorUnits(args.amount);
   return postSchoolJournal(tx, { ...args, sourceType: "FEE_PAYMENT", sourceId: args.paymentId, description: `Fee payment ${args.paymentId}`, lines: [
     { accountCode: "1110", debit: fromMinorUnits(amount), memo: "Cash / bank clearing receipt" },
     { accountCode: "1100", credit: fromMinorUnits(amount), memo: "Reduce student fee receivable" },
   ] });
 }
-export async function postFeeRefundSettlement(tx: any, args: { organizationId: string; schoolId: string; actorUserId: string; refundId: string; amount: string | number; currency: string; postingDate: Date }) {
+export async function postFeeRefundSettlement(tx: Prisma.TransactionClient, args: { organizationId: string; schoolId: string; actorUserId: string; refundId: string; amount: string | number; currency: string; postingDate: Date }) {
   const amount = toMinorUnits(args.amount);
   return postSchoolJournal(tx, { ...args, sourceType: "FEE_REFUND", sourceId: args.refundId, description: `Fee refund ${args.refundId}`, lines: [
     { accountCode: "1100", debit: fromMinorUnits(amount), memo: "Restore student fee receivable after refund" },

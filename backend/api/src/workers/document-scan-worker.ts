@@ -1,4 +1,5 @@
 import { Worker, Queue } from "bullmq";
+import type { Prisma } from "@prisma/client";
 import { env } from "../config/env.js";
 import { prisma } from "../lib/prisma.js";
 import { createScanDownloadUrl, deleteObject } from "../modules/documents/document-storage.js";
@@ -111,29 +112,33 @@ async function escalateUnacknowledgedExportWorkerAlerts(){
  }
 }
 // P449: execute the persisted P448 per-severity policy with recipient-aware events.
-const OPERATIONS_ALERT_POLICY_DEFAULTS={enabled:true,severities:{INFO:{recipientUserIds:[],reminderMinutes:60,escalationMinutes:240},WARNING:{recipientUserIds:[],reminderMinutes:30,escalationMinutes:120},ERROR:{recipientUserIds:[],reminderMinutes:15,escalationMinutes:60},CRITICAL:{recipientUserIds:[],reminderMinutes:5,escalationMinutes:15}}} as const;
 type OperationsAlertSeverity="INFO"|"WARNING"|"ERROR"|"CRITICAL";
 type OperationsAlertPolicyRule={recipientUserIds:string[];reminderMinutes:number;escalationMinutes:number};
-function normalizeOperationsAlertPolicy(raw:any){
+type OperationsAlertPolicy={enabled:boolean;severities:Record<OperationsAlertSeverity,OperationsAlertPolicyRule>};
+const OPERATIONS_ALERT_POLICY_DEFAULTS:OperationsAlertPolicy={enabled:true,severities:{INFO:{recipientUserIds:[],reminderMinutes:60,escalationMinutes:240},WARNING:{recipientUserIds:[],reminderMinutes:30,escalationMinutes:120},ERROR:{recipientUserIds:[],reminderMinutes:15,escalationMinutes:60},CRITICAL:{recipientUserIds:[],reminderMinutes:5,escalationMinutes:15}}};
+function isRecord(value:unknown):value is Record<string,unknown>{return typeof value==="object"&&value!==null&&!Array.isArray(value);}
+function isUnknownArray(value:unknown):value is unknown[]{return Array.isArray(value);}
+function normalizeOperationsAlertPolicy(raw:unknown):OperationsAlertPolicy{
  const base=OPERATIONS_ALERT_POLICY_DEFAULTS;
- if(!raw||typeof raw!="object"||typeof raw.enabled!="boolean"||!raw.severities)return base;
- const severities:Record<OperationsAlertSeverity,OperationsAlertPolicyRule>={} as any;
- for(const severity of ["INFO","WARNING","ERROR","CRITICAL"] as const){const rule=raw.severities[severity];if(!rule||!Array.isArray(rule.recipientUserIds)||!Number.isInteger(rule.reminderMinutes)||rule.reminderMinutes<1||rule.reminderMinutes>1440||!Number.isInteger(rule.escalationMinutes)||rule.escalationMinutes<1||rule.escalationMinutes>10080)return base;severities[severity]={recipientUserIds:[...new Set(rule.recipientUserIds.filter((id:any)=>typeof id==="string"&&id.trim()).map((id:string)=>id.trim()))],reminderMinutes:rule.reminderMinutes,escalationMinutes:rule.escalationMinutes};}
+ if(!isRecord(raw)||typeof raw.enabled!=="boolean"||!isRecord(raw.severities))return base;
+ const severities:Record<OperationsAlertSeverity,OperationsAlertPolicyRule>={...base.severities};
+ for(const severity of ["INFO","WARNING","ERROR","CRITICAL"] as const){const rule=raw.severities[severity];if(!isRecord(rule)||!isUnknownArray(rule.recipientUserIds)||typeof rule.reminderMinutes!=="number"||!Number.isInteger(rule.reminderMinutes)||rule.reminderMinutes<1||rule.reminderMinutes>1440||typeof rule.escalationMinutes!=="number"||!Number.isInteger(rule.escalationMinutes)||rule.escalationMinutes<1||rule.escalationMinutes>10080)return base;const recipientUserIds=[...new Set(rule.recipientUserIds.filter((id):id is string=>typeof id==="string"&&Boolean(id.trim())).map(id=>id.trim()))];severities[severity]={recipientUserIds,reminderMinutes:rule.reminderMinutes,escalationMinutes:rule.escalationMinutes};}
  return {enabled:raw.enabled,severities};
 }
 // P450: recipient fan-out creates independently deduplicated delivery/retry records.
-async function enqueueRecipientRoutedOperationsAlert(tx:any,eventType:string,baseDedupeKey:string,eventSeverity:string,payload:Record<string,unknown>,recipientUserIds:string[]){
+async function enqueueRecipientRoutedOperationsAlert(tx:Prisma.TransactionClient,eventType:string,baseDedupeKey:string,eventSeverity:string,payload:Record<string,unknown>,recipientUserIds:string[]){
  const recipients=[...new Set((recipientUserIds||[]).filter((id)=>typeof id==="string"&&id.trim()).map(id=>id.trim()))];
  const channelSetting=await tx.platformControlSetting.findUnique({where:{key:"operations_alert_channel_preferences"},select:{value:true}}).catch(()=>null);
- const channelConfig=channelSetting?.value&&typeof channelSetting.value==="object"?channelSetting.value as any:{};
- const defaultChannels=Array.isArray(channelConfig.defaultChannels)?channelConfig.defaultChannels:["WEBHOOK"];
- const preferenceRows=Array.isArray(channelConfig.userPreferences)?channelConfig.userPreferences:[];
- const channelsFor=(userId:string|null)=>userId?((preferenceRows.find((p:any)=>p?.userId===userId&&Array.isArray(p.channels))?.channels)||defaultChannels):defaultChannels;
+ const channelConfig=isRecord(channelSetting?.value)?channelSetting.value:{};
+ const readChannels=(value:unknown):string[]=>isUnknownArray(value)?value.filter((channel):channel is string=>typeof channel==="string"):[];
+ const defaultChannels=isUnknownArray(channelConfig.defaultChannels)?readChannels(channelConfig.defaultChannels):["WEBHOOK"];
+ const preferenceRows=isUnknownArray(channelConfig.userPreferences)?channelConfig.userPreferences:[];
+ const channelsFor=(userId:string|null)=>{if(!userId)return defaultChannels;const preference=preferenceRows.find(value=>isRecord(value)&&value.userId===userId&&isUnknownArray(value.channels));return isRecord(preference)?readChannels(preference.channels):defaultChannels;};
  const targets=recipients.length?recipients.filter(userId=>channelsFor(userId).includes("WEBHOOK")):(defaultChannels.includes("WEBHOOK")?[null]:[]);
  for(const recipientUserId of targets){
   const dedupeKey=recipientUserId?`${baseDedupeKey}:recipient:${recipientUserId}`:baseDedupeKey;
   const deliveryPayload={...payload,deliveryMode:recipientUserId?"RECIPIENT_WEBHOOK":"LEGACY_WEBHOOK",recipientUserId,preferredChannels:channelsFor(recipientUserId)};
-  const sql='INSERT INTO \"OperationsAlertOutbox\" (\"id\",\"dedupeKey\",\"eventType\",\"severity\",\"payload\",\"status\",\"nextAttemptAt\",\"createdAt\",\"updatedAt\") VALUES (gen_random_uuid()::text,$1,$2,$3,$4::jsonb,\'PENDING\',NOW(),NOW(),NOW()) ON CONFLICT (\"dedupeKey\") DO NOTHING';
+  const sql='INSERT INTO "OperationsAlertOutbox" ("id","dedupeKey","eventType","severity","payload","status","nextAttemptAt","createdAt","updatedAt") VALUES (gen_random_uuid()::text,$1,$2,$3,$4::jsonb,\'PENDING\',NOW(),NOW(),NOW()) ON CONFLICT ("dedupeKey") DO NOTHING';
   await tx.$executeRawUnsafe(sql,dedupeKey,eventType,eventSeverity,JSON.stringify(deliveryPayload));
  }
  return targets.length;

@@ -1,4 +1,4 @@
-import Redis from "ioredis";
+import { Redis } from "ioredis";
 import { createHash } from "node:crypto";
 import type { Request, Response } from "express";
 import { env } from "../../config/env.js";
@@ -12,7 +12,7 @@ export async function admissionPublicRateLimit(req: Request, res: Response, limi
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   const org = String(req.params.organizationId || "unknown-org");
   const school = String(req.params.schoolId || "unknown-school");
-  const route = String((req.route as any)?.path || req.path).replace(/:[^/]+/g, ":param");
+  const route = String(req.route?.path || req.path).replace(/:[^/]+/g, ":param");
   const key = `public:admissions:rate:${digest(`${org}:${school}:${route}:${ip}`)}`;
   try {
     if (redis.status === "wait") await redis.connect();

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
-import Redis from "ioredis";
+import { Redis } from "ioredis";
 import { env } from "../../config/env.js";
 
 const redis = new Redis(env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 1500 });
@@ -58,16 +58,20 @@ export async function readAuthAbuseSummary(days = 7) {
   const rows = await Promise.all(dates.map(date => redis.hgetall(`auth:abuse:daily:${date}`)));
   const totals: Record<string, number> = Object.fromEntries([...allowedAbuseEvents].map(event => [event, 0]));
   rows.forEach(row => Object.entries(row).forEach(([event, count]) => {
-    if (allowedAbuseEvents.has(event)) totals[event] += Number(count) || 0;
+    if (allowedAbuseEvents.has(event)) totals[event] = (totals[event] ?? 0) + (Number(count) || 0);
   }));
   const alertRows = await redis.xrevrange(ALERT_STREAM, "+", "-", "COUNT", 50);
-  const alerts = alertRows.map((row: any[]) => {
-    const fields = row[1] as string[];
+  const alerts = alertRows.map(row => {
+    const fields = row[1];
     const values: Record<string, string> = {};
-    for (let index = 0; index < fields.length; index += 2) values[fields[index]] = fields[index + 1];
+    for (let index = 0; index < fields.length; index += 2) {
+      const key = fields[index];
+      const value = fields[index + 1];
+      if (key !== undefined && value !== undefined) values[key] = value;
+    }
     return { event: values.event, count: Number(values.count || 0), occurredAt: values.occurredAt };
-  }).filter((item: any) => allowedAbuseEvents.has(item.event));
-  return { windowDays: days, totals, daily: dates.map((date, index) => ({ date, ...Object.fromEntries([...allowedAbuseEvents].map(event => [event, Number(rows[index][event] || 0)])) })), alerts };
+  }).filter(item => item.event !== undefined && allowedAbuseEvents.has(item.event));
+  return { windowDays: days, totals, daily: dates.map((date, index) => ({ date, ...Object.fromEntries([...allowedAbuseEvents].map(event => [event, Number(rows[index]?.[event] || 0)])) })), alerts };
 }
 
 /** Progressive cooldown is scoped to the account+source-IP pair to reduce the risk

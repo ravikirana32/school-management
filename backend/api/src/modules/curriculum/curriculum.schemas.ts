@@ -1,5 +1,5 @@
 import { z } from "zod";
-const dateOnly = z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/);
+const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const boardProfileSchema = z.object({
   boardKey: z.enum(["CBSE","CISCE_ICSE","CISCE_ISC","STATE","IB","IGCSE","CUSTOM"]),
   boardName: z.string().trim().min(2).max(160).optional(),

@@ -1,6 +1,7 @@
-import { Router } from "express";
+import { Router, type Request, type Response, type NextFunction, type RequestHandler } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "../../lib/prisma.js";
+import { withoutUndefined } from "../../lib/without-undefined.js";
 import { authenticate } from "../auth/auth.middleware.js";
 import { withTenantContext, withIdentityContext } from "../auth/tenant-context.js";
 import { hasOrganizationAdminAccess } from "./organization.authorization.js";
@@ -8,13 +9,13 @@ import { env } from "../../config/env.js";
 import {
   onboardOrganizationSchema, createSchoolSchema, inviteMemberSchema, acceptInvitationSchema
 } from "./organization.schemas.js";
-
 export const organizationRouter = Router();
 organizationRouter.use(authenticate);
 
-function asyncRoute(fn: (req: any, res: any) => Promise<unknown>) {
-  return (req: any, res: any, next: any) => Promise.resolve(fn(req, res)).catch(next);
+function asyncRoute(fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler {
+  return (req, res, next: NextFunction) => { void Promise.resolve(fn(req, res)).catch(next); };
 }
+const routeParam = (req: Request, name: string): string => String(req.params[name] ?? "");
 function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -85,16 +86,18 @@ organizationRouter.post("/onboard", asyncRoute(async (req, res) => {
 
 organizationRouter.patch("/:organizationId/status", asyncRoute(async (req, res) => {
   const userId = req.auth!.userId;
-  const organizationId = req.params.organizationId;
+  const organizationId = routeParam(req,"organizationId");
   if (!(await hasOrganizationAdminAccess(userId, organizationId))) {
     return res.status(403).json({ error: "Organization administrator access required" });
   }
   const status = req.body?.status;
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
-  const allowed = ["ACTIVE", "SUSPENDED", "DEACTIVATED", "ARCHIVED"];
-  if (!allowed.includes(status) || reason.length < 8 || reason.length > 500) {
+  const allowed = ["ACTIVE", "SUSPENDED", "DEACTIVATED", "ARCHIVED"] as const;
+  if (typeof status !== "string" || !allowed.some(value => value === status) || reason.length < 8 || reason.length > 500) {
     return res.status(400).json({ error: "A valid organization status and reason are required" });
   }
+  const lifecycleStatus = allowed.find(value => value === status);
+  if (!lifecycleStatus) return res.status(400).json({ error: "A valid organization status and reason are required" });
   const updated = await withTenantContext(prisma, { organizationId, userId }, async tx => {
     const current = await tx.organization.findFirst({ where: { id: organizationId } });
     if (!current) return null;
@@ -107,27 +110,27 @@ organizationRouter.patch("/:organizationId/status", asyncRoute(async (req, res) 
     }
     const organization = await tx.organization.update({
       where: { id: organizationId },
-      data: { lifecycleStatus: status as any, isActive: status === "ACTIVE" }
+      data: { lifecycleStatus, isActive: lifecycleStatus === "ACTIVE" }
     });
-    if (status === "SUSPENDED" || status === "DEACTIVATED" || status === "ARCHIVED") {
+    if (lifecycleStatus === "SUSPENDED" || lifecycleStatus === "DEACTIVATED" || lifecycleStatus === "ARCHIVED") {
       await tx.school.updateMany({
         where: { organizationId, lifecycleStatus: { not: "CLOSED" } },
         data: { lifecycleStatus: "SUSPENDED", isActive: false }
       });
-    } else if (status === "ACTIVE") {
+    } else if (lifecycleStatus === "ACTIVE") {
       await tx.school.updateMany({
         where: { organizationId, lifecycleStatus: "SUSPENDED" },
         data: { lifecycleStatus: "ACTIVE", isActive: true }
       });
     }
     await tx.tenantLifecycleEvent.create({ data: {
-      organizationId, fromStatus: current.lifecycleStatus, toStatus: status as any,
-      reason, performedBy: userId, correlationId: req.get("x-request-id") || undefined
+      organizationId, fromStatus: current.lifecycleStatus, toStatus: lifecycleStatus,
+      reason, performedBy: userId, correlationId: req.get("x-request-id") || null
     }});
     await tx.auditLog.create({ data: {
       actorUserId: userId, organizationId, action: "organization.lifecycle.changed",
       resourceType: "Organization", resourceId: organizationId, outcome: "SUCCESS",
-      metadata: { fromStatus: current.lifecycleStatus, toStatus: status, reason }
+      metadata: { fromStatus: current.lifecycleStatus, toStatus: lifecycleStatus, reason }
     }});
     return organization;
   });
@@ -182,13 +185,13 @@ organizationRouter.get("/me/schools", asyncRoute(async (req, res) => {
 
 organizationRouter.get("/:organizationId/schools", asyncRoute(async (req, res) => {
   const userId = req.auth!.userId;
-  const schools = await withTenantContext(prisma, { organizationId: req.params.organizationId, userId }, async tx => {
+  const schools = await withTenantContext(prisma, { organizationId: routeParam(req,"organizationId"), userId }, async tx => {
     const membership = await tx.organizationMembership.findFirst({
-      where: { userId, organizationId: req.params.organizationId, status: "ACTIVE" }
+      where: { userId, organizationId: routeParam(req,"organizationId"), status: "ACTIVE" }
     });
     if (!membership) return null;
     return tx.school.findMany({
-      where: { organizationId: req.params.organizationId, isActive: true }, orderBy: { name: "asc" }
+      where: { organizationId: routeParam(req,"organizationId"), isActive: true }, orderBy: { name: "asc" }
     });
   });
   if (!schools) return res.status(403).json({ error: "Organization membership required" });
@@ -197,7 +200,7 @@ organizationRouter.get("/:organizationId/schools", asyncRoute(async (req, res) =
 
 organizationRouter.post("/:organizationId/schools", asyncRoute(async (req, res) => {
   const userId = req.auth!.userId;
-  const organizationId = req.params.organizationId;
+  const organizationId = routeParam(req,"organizationId");
   if (!(await hasOrganizationAdminAccess(userId, organizationId))) {
     return res.status(403).json({ error: "Organization administrator access required" });
   }
@@ -218,7 +221,7 @@ organizationRouter.post("/:organizationId/schools", asyncRoute(async (req, res) 
 
 organizationRouter.post("/:organizationId/invitations", asyncRoute(async (req, res) => {
   const userId = req.auth!.userId;
-  const organizationId = req.params.organizationId;
+  const organizationId = routeParam(req,"organizationId");
   if (!(await hasOrganizationAdminAccess(userId, organizationId))) {
     return res.status(403).json({ error: "Organization administrator access required" });
   }
@@ -226,12 +229,12 @@ organizationRouter.post("/:organizationId/invitations", asyncRoute(async (req, r
   if (!parsed.success) return res.status(400).json({ error: "Invalid invitation details" });
   if (parsed.data.schoolId) {
     const school = await withTenantContext(prisma, { organizationId, schoolId: parsed.data.schoolId, userId }, tx =>
-      tx.school.findFirst({ where: { id: parsed.data.schoolId, organizationId, isActive: true } })
+      tx.school.findFirst({ where: withoutUndefined({ id: parsed.data.schoolId, organizationId, isActive: true }) })
     );
     if (!school) return res.status(404).json({ error: "School not found in this organization" });
   }
   const normalizedEmail = parsed.data.email.toLowerCase();
-  const existingPending = await withTenantContext(prisma, { organizationId, userId, schoolId: parsed.data.schoolId }, tx => tx.organizationInvitation.findFirst({
+  const existingPending = await withTenantContext(prisma, { organizationId, userId, ...(parsed.data.schoolId ? { schoolId: parsed.data.schoolId } : {}) }, tx => tx.organizationInvitation.findFirst({
     where: { organizationId, schoolId: parsed.data.schoolId ?? null, email: normalizedEmail, roleKey: parsed.data.roleKey, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, select: { id: true, expiresAt: true }
   }));
   if (existingPending) return res.status(409).json({ error: "A pending invitation already exists for this email, role and school", data: { invitationId: existingPending.id, expiresAt: existingPending.expiresAt } });
@@ -242,11 +245,11 @@ organizationRouter.post("/:organizationId/invitations", asyncRoute(async (req, r
   }
   const token = opaqueToken();
   const invitation = await prisma.organizationInvitation.create({
-    data: {
+    data: withoutUndefined({
       organizationId, schoolId: parsed.data.schoolId, email: parsed.data.email,
       roleKey: parsed.data.roleKey, tokenHash: hashToken(token), invitedBy: userId,
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-    }
+    })
   });
   const invitationUrl = `${env.ORGANIZATION_ADMIN_INVITATION_BASE_URL.replace(/\/+$/, "")}/accept-invitation#token=${encodeURIComponent(token)}`;
   try {
@@ -259,16 +262,16 @@ organizationRouter.post("/:organizationId/invitations", asyncRoute(async (req, r
   } catch (error) {
     // Avoid leaving a pending invitation whose secret was never delivered.
     await prisma.organizationInvitation.updateMany({ where: { id: invitation.id, acceptedAt: null }, data: { revokedAt: new Date() } });
-    await prisma.auditLog.create({ data: { actorUserId: userId, organizationId, schoolId: parsed.data.schoolId, action: "organization.invitation.delivery_failed", resourceType: "OrganizationInvitation", resourceId: invitation.id, outcome: "FAILURE", metadata: { providerFailure: error instanceof Error ? error.name : "UnknownError" } } });
+    await prisma.auditLog.create({ data: withoutUndefined({ actorUserId: userId, organizationId, schoolId: parsed.data.schoolId, action: "organization.invitation.delivery_failed", resourceType: "OrganizationInvitation", resourceId: invitation.id, outcome: "FAILURE", metadata: { providerFailure: error instanceof Error ? error.name : "UnknownError" } }) });
     return res.status(502).json({ error: "Invitation was not delivered. The invitation was safely revoked; please retry after checking email provider configuration." });
   }
   await prisma.auditLog.create({
-    data: {
+    data: withoutUndefined({
       actorUserId: userId, organizationId, schoolId: parsed.data.schoolId,
       action: "organization.invitation.created", resourceType: "OrganizationInvitation",
       resourceId: invitation.id, outcome: "SUCCESS",
       metadata: { email: parsed.data.email, roleKey: parsed.data.roleKey, delivery: "SENT" }
-    }
+    })
   });
   return res.status(202).json({ data: { invitationId: invitation.id, status: "SENT" }, message: "Invitation email sent. The invitation token is never returned by the API." });
 }));
@@ -276,7 +279,7 @@ organizationRouter.post("/:organizationId/invitations", asyncRoute(async (req, r
 // P389: organization invitation lifecycle visibility and revocation. Tokens are never returned.
 organizationRouter.get("/:organizationId/invitations", asyncRoute(async (req, res) => {
   const userId = req.auth!.userId;
-  const organizationId = req.params.organizationId;
+  const organizationId = routeParam(req,"organizationId");
   if (!(await hasOrganizationAdminAccess(userId, organizationId))) return res.status(403).json({ error: "Organization administrator access required" });
   const rows = await withTenantContext(prisma, { organizationId, userId }, tx => tx.organizationInvitation.findMany({
     where: { organizationId }, orderBy: { createdAt: "desc" }, take: 100,
@@ -289,10 +292,10 @@ organizationRouter.get("/:organizationId/invitations", asyncRoute(async (req, re
 
 organizationRouter.post("/:organizationId/invitations/:invitationId/revoke", asyncRoute(async (req, res) => {
   const userId = req.auth!.userId;
-  const organizationId = req.params.organizationId;
+  const organizationId = routeParam(req,"organizationId");
   if (!(await hasOrganizationAdminAccess(userId, organizationId))) return res.status(403).json({ error: "Organization administrator access required" });
   const changed = await withTenantContext(prisma, { organizationId, userId }, async tx => {
-    const invitation = await tx.organizationInvitation.findFirst({ where: { id: req.params.invitationId, organizationId, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } } });
+    const invitation = await tx.organizationInvitation.findFirst({ where: { id: routeParam(req,"invitationId"), organizationId, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } } });
     if (!invitation) return null;
     const updated = await tx.organizationInvitation.update({ where: { id: invitation.id }, data: { revokedAt: new Date() } });
     await tx.auditLog.create({ data: { actorUserId: userId, organizationId, schoolId: invitation.schoolId, action: "organization.invitation.revoked", resourceType: "OrganizationInvitation", resourceId: invitation.id, outcome: "SUCCESS" } });
@@ -362,8 +365,8 @@ organizationRouter.post("/invitations/accept", asyncRoute(async (req, res) => {
 
 organizationRouter.patch("/:organizationId/schools/:schoolId/status", asyncRoute(async (req, res) => {
   const userId = req.auth!.userId;
-  const organizationId = req.params.organizationId;
-  const schoolId = req.params.schoolId;
+  const organizationId = routeParam(req,"organizationId");
+  const schoolId = routeParam(req,"schoolId");
   if (!(await hasOrganizationAdminAccess(userId, organizationId))) return res.status(403).json({ error: "Organization administrator access required" });
   const status = req.body?.status;
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";

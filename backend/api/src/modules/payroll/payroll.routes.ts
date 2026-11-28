@@ -1,4 +1,5 @@
 import { Router } from "express";
+import type { NextFunction, Request, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../../lib/prisma.js";
 import { authenticate } from "../auth/auth.middleware.js";
@@ -6,9 +7,11 @@ import { withTenantContext } from "../auth/tenant-context.js";
 import { hasSchoolPermission } from "../auth/school-permissions.js";
 import { hasSchoolAdminAccess } from "../organizations/organization.authorization.js";
 import { hasActiveSchoolMembership } from "../schools/school-config.authorization.js";
+type RouteParams = { [key: string]: string; organizationId: string; runId: string; schoolId: string };
+type RouteRequest = Request<RouteParams>;
 export const payrollRouter=Router(); payrollRouter.use(authenticate);
-const wrap=(fn:(req:any,res:any)=>Promise<any>)=>(req:any,res:any,next:any)=>Promise.resolve(fn(req,res)).catch(next);
-async function scope(req:any,res:any,permission="payroll.read"){const organizationId=String(req.params.organizationId||""),schoolId=String(req.params.schoolId||""),userId=req.auth!.userId;if(!await hasActiveSchoolMembership(userId,organizationId,schoolId)){res.status(403).json({error:"Active school membership required"});return null;}if(!await hasSchoolAdminAccess(userId,organizationId,schoolId)&&!await hasSchoolPermission(userId,organizationId,schoolId,permission)){res.status(403).json({error:`Missing required permission: ${permission}`});return null;}return {organizationId,schoolId,userId};}
+const wrap=(fn:(req:RouteRequest,res:Response)=>Promise<unknown>)=>(req:Request,res:Response,next:NextFunction)=>Promise.resolve(fn(req as RouteRequest,res)).catch(next);
+async function scope(req:RouteRequest,res:Response,permission="payroll.read"){const organizationId=String(req.params.organizationId||""),schoolId=String(req.params.schoolId||""),userId=req.auth!.userId;if(!await hasActiveSchoolMembership(userId,organizationId,schoolId)){res.status(403).json({error:"Active school membership required"});return null;}if(!await hasSchoolAdminAccess(userId,organizationId,schoolId)&&!await hasSchoolPermission(userId,organizationId,schoolId,permission)){res.status(403).json({error:`Missing required permission: ${permission}`});return null;}return {organizationId,schoolId,userId};}
 const base="/:organizationId/:schoolId/payroll";
 const componentSchema=z.object({name:z.string().trim().min(1).max(80),kind:z.enum(["earning","deduction"]),calculation:z.enum(["fixed","percent"]),value:z.number().nonnegative().max(1000000)});
 const structureSchema=z.object({name:z.string().trim().min(1).max(100),baseSalary:z.number().nonnegative().max(10000000),components:z.array(componentSchema).max(50)});
@@ -32,7 +35,7 @@ payrollRouter.post(base+"/runs",wrap(async(req,res)=>{
   const calculated=staff.flatMap(m=>{
    const assignment=assignments.find(a=>a.staffMemberId===m.id),structure=structures.find(x=>x.id===assignment?.structureId);
    if(!structure)return [];
-   const base=Number(structure.baseSalary),components=Array.isArray(structure.components)?structure.components as any[]:[];
+   const base=Number(structure.baseSalary),componentResult=componentSchema.array().safeParse(structure.components);if(!componentResult.success)throw new Error("Stored payroll component data is invalid");const components=componentResult.data;
    let earnings=0,deductions=0;
    const snapshot=components.map(c=>{const amount=Number((c.calculation==="percent"?base*Number(c.value)/100:Number(c.value)).toFixed(2));if(c.kind==="earning")earnings+=amount;else deductions+=amount;return {...c,amount};});
    const gross=base+earnings; return [{staff:m,base,earnings,deductions,net:Math.max(0,gross-deductions),gross,snapshot}];

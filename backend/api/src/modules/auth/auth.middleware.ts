@@ -3,11 +3,9 @@ import { verifyAccessToken } from "./tokens.js";
 import { isMfaEnabled } from "./mfa-policy.js";
 import { prisma } from "../../lib/prisma.js";
 
-declare global {
-  namespace Express {
-    interface Request {
-      auth?: { userId: string; sessionId: string; isPlatformAdmin: boolean; mfaVerifiedAt: Date | null };
-    }
+declare module "express" {
+  interface Request {
+    auth?: { userId: string; sessionId: string; isPlatformAdmin: boolean; mfaVerifiedAt: Date | null };
   }
 }
 

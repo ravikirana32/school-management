@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+
 export const NOTIFICATION_OUTBOX_TERMINAL_STATES = ["DELIVERED", "CANCELLED", "DEAD_LETTER", "BOUNCED", "COMPLAINED"] as const;
 
 export function isNotificationOutboxTerminal(status: string): boolean {
@@ -9,7 +11,7 @@ export function isNotificationOutboxLeaseClaimable(status: string, leaseUntil: D
   return status === "PROCESSING" && leaseUntil !== null && leaseUntil.getTime() < now.getTime();
 }
 
-export function buildNotificationOutboxClaimWhere(outboxId: string, now: Date) {
+export function buildNotificationOutboxClaimWhere(outboxId: string, now: Date): Prisma.NotificationOutboxWhereInput {
   return {
     id: outboxId,
     channel: "EMAIL",
@@ -17,5 +19,5 @@ export function buildNotificationOutboxClaimWhere(outboxId: string, now: Date) {
       { status: { in: ["PENDING", "RETRY"] } },
       { status: "PROCESSING", leaseUntil: { lt: now } },
     ],
-  } as const;
+  };
 }

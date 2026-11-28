@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { Router } from "express";
+import { Router, type Request, type Response, type NextFunction, type RequestHandler } from "express";
+import type { Prisma } from "@prisma/client";
+import { z } from "zod";
 import { prisma } from "../../lib/prisma.js";
+import { withoutUndefined } from "../../lib/without-undefined.js";
 import { authenticate } from "../auth/auth.middleware.js";
 import { withTenantContext } from "../auth/tenant-context.js";
 import { hasSchoolPermission } from "../auth/school-permissions.js";
@@ -13,10 +16,10 @@ import {
 export const schoolConfigRouter = Router();
 schoolConfigRouter.use(authenticate);
 
-function asyncRoute(fn: (req: any, res: any) => Promise<unknown>) {
-  return (req: any, res: any, next: any) => Promise.resolve(fn(req, res)).catch(next);
+function asyncRoute(fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler {
+  return (req, res, next: NextFunction) => { void Promise.resolve(fn(req, res)).catch(next); };
 }
-async function scope(req: any, res: any) {
+async function scope(req: Request, res: Response) {
   const organizationId = String(req.params.organizationId || "");
   const schoolId = String(req.params.schoolId || "");
   const userId = req.auth!.userId;
@@ -26,7 +29,7 @@ async function scope(req: any, res: any) {
   }
   return { organizationId, schoolId, userId };
 }
-async function requirePermission(scopeValue: { organizationId: string; schoolId: string; userId: string }, res: any, permission: string) {
+async function requirePermission(scopeValue: { organizationId: string; schoolId: string; userId: string }, res: Response, permission: string) {
   if (!await hasSchoolPermission(scopeValue.userId, scopeValue.organizationId, scopeValue.schoolId, permission)) {
     res.status(403).json({ error: `Missing required school permission: ${permission}` });
     return false;
@@ -49,30 +52,57 @@ function toDate(value: string) { return new Date(`${value}T00:00:00.000Z`); }
 
 // P403: persisted campus inheritance records (raw SQL avoids requiring client regeneration).
 const campusConfigScopes = ["profile", "working", "policies"] as const;
-function campusInheritanceErrors(doc: any, campusId: string): string[] {
+const configurationTransferScopes = ["profile", "working", "policies", "academic", "calendar"] as const;
+type CampusConfigScope = typeof campusConfigScopes[number];
+type ConfigurationTransferScope = typeof configurationTransferScopes[number];
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+function isCampusConfigScope(value: unknown): value is CampusConfigScope {
+  return typeof value === "string" && (campusConfigScopes as readonly string[]).includes(value);
+}
+function isConfigurationTransferScope(value: unknown): value is ConfigurationTransferScope {
+  return typeof value === "string" && (configurationTransferScopes as readonly string[]).includes(value);
+}
+function parseTransferValues<Schema extends z.ZodTypeAny>(
+  values: unknown[],
+  schema: Schema,
+  errorMessage: string,
+  errorLabel: (index: number) => string
+): Array<z.infer<Schema>> {
+  const parsed = values.map(value => schema.safeParse(value));
+  const errors = parsed.flatMap((result, index) => result.success ? [] : [`${errorLabel(index)}: ${JSON.stringify(result.error.flatten())}`]);
+  if (errors.length) throw Object.assign(new Error(errorMessage), { status: 400, details: errors });
+  return parsed.flatMap(result => result.success ? [result.data] : []);
+}
+function campusInheritanceErrors(value: unknown, campusId: string): string[] {
   const errors: string[] = [];
-  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return ["Inheritance document must be an object."];
+  if (!isRecord(value)) return ["Inheritance document must be an object."];
+  const doc = value;
   if (doc.format !== "school-saas-campus-overrides" || doc.version !== 1) errors.push("Unsupported inheritance document format/version.");
   if (doc.campusId !== campusId) errors.push("campusId must match the route.");
   if (!campusId.trim() || campusId.length > 120) errors.push("Invalid campus identifier.");
   if (doc.parentCampusId !== undefined && doc.parentCampusId !== null && (typeof doc.parentCampusId !== "string" || !doc.parentCampusId.trim() || doc.parentCampusId.length > 120)) errors.push("parentCampusId must be null or a valid identifier.");
   if (doc.parentCampusId === campusId) errors.push("Campus cannot inherit from itself.");
-  if (!Array.isArray(doc.inheritedScopes)) errors.push("inheritedScopes must be an array.");
-  else { const seen = new Set(); for (const scope of doc.inheritedScopes) { if (!campusConfigScopes.includes(scope)) errors.push(`Unsupported scope ${String(scope)}.`); else if (seen.has(scope)) errors.push(`Duplicate scope ${scope}.`); else seen.add(scope); } }
-  if (!doc.overrides || typeof doc.overrides !== "object" || Array.isArray(doc.overrides)) errors.push("overrides must be an object.");
-  else for (const key of Object.keys(doc.overrides)) if (!campusConfigScopes.includes(key as any)) errors.push(`Unsupported override scope ${key}.`);
+  if (!isUnknownArray(doc.inheritedScopes)) errors.push("inheritedScopes must be an array.");
+  else { const seen = new Set<CampusConfigScope>(); for (const scope of doc.inheritedScopes) { if (!isCampusConfigScope(scope)) errors.push(`Unsupported scope ${String(scope)}.`); else if (seen.has(scope)) errors.push(`Duplicate scope ${scope}.`); else seen.add(scope); } }
+  if (!isRecord(doc.overrides)) errors.push("overrides must be an object.");
+  else for (const key of Object.keys(doc.overrides)) if (!isCampusConfigScope(key)) errors.push(`Unsupported override scope ${key}.`);
   return errors;
 }
 // P405: resolve persisted inheritance documents into an effective override view for a campus.
-function mergeCampusOverride(base: any, override: any): any {
-  if (!base || typeof base !== "object" || Array.isArray(base) || !override || typeof override !== "object" || Array.isArray(override)) return override;
-  const result = { ...base };
+function mergeCampusOverride(base: unknown, override: unknown): unknown {
+  if (!isRecord(base) || !isRecord(override)) return override;
+  const result: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(override)) result[key] = mergeCampusOverride(result[key], value);
   return result;
 }
-function resolvePersistedCampusInheritance(campusId: string, rows: Array<{ campusId: string; parentCampusId: string | null; configDocument: any }>) {
+function resolvePersistedCampusInheritance(campusId: string, rows: Array<{ campusId: string; parentCampusId: string | null; configDocument: unknown }>) {
   const errors: string[] = [];
-  const byId = new Map<string, any>();
+  const byId = new Map<string, unknown>();
   for (const row of rows) {
     if (byId.has(row.campusId)) errors.push(`Duplicate campus document ${row.campusId}.`);
     else byId.set(row.campusId, row.configDocument);
@@ -83,34 +113,36 @@ function resolvePersistedCampusInheritance(campusId: string, rows: Array<{ campu
     if (visited.has(cursor)) { errors.push(`Inheritance cycle detected at campus ${cursor}.`); break; }
     visited.add(cursor); chain.push(cursor);
     const doc = byId.get(cursor);
-    if (!doc) { errors.push(`Parent campus ${cursor} was not found.`); break; }
-    cursor = doc.parentCampusId ?? null;
+    if (!isRecord(doc)) { errors.push(`Parent campus ${cursor} was not found.`); break; }
+    cursor = typeof doc.parentCampusId === "string" ? doc.parentCampusId : null;
   }
-  if (errors.length) return { valid: false, errors, chain };
+  if (errors.length) return { valid: false as const, errors, chain };
   const effectiveOverrides: Record<string, unknown> = {};
   for (const id of [...chain].reverse()) {
-    const doc = byId.get(id); const overrides = doc?.overrides ?? {};
+    const doc = byId.get(id); if (!isRecord(doc)) continue;
+    const overrides = isRecord(doc.overrides) ? doc.overrides : {};
     for (const scope of campusConfigScopes) {
       if (overrides[scope] === undefined) continue;
-      effectiveOverrides[scope] = Array.isArray(doc.inheritedScopes) && doc.inheritedScopes.includes(scope)
+      effectiveOverrides[scope] = isUnknownArray(doc.inheritedScopes) && doc.inheritedScopes.includes(scope)
         ? mergeCampusOverride(effectiveOverrides[scope], overrides[scope])
         : overrides[scope];
     }
   }
-  return { valid: true, errors: [], chain: [...chain].reverse(), effectiveOverrides };
+  return { valid: true as const, errors: [], chain: [...chain].reverse(), effectiveOverrides };
 }
 // P407: tenant-scoped campus registry CRUD foundation.
-function validateCampusInput(body: any) {
+function validateCampusInput(body: unknown) {
+  const input = isRecord(body) ? body : {};
   const errors: string[] = [];
-  const campusCode = typeof body?.campusCode === "string" ? body.campusCode.trim() : "";
-  const name = typeof body?.name === "string" ? body.name.trim() : "";
-  const description = body?.description == null ? null : String(body.description).trim();
-  const status = body?.status ?? "ACTIVE";
+  const campusCode = typeof input.campusCode === "string" ? input.campusCode.trim() : "";
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  const description = input.description == null ? null : String(input.description).trim();
+  const status = input.status ?? "ACTIVE";
   if (!campusCode || campusCode.length > 40) errors.push("campusCode is required and must be at most 40 characters.");
   if (!name || name.length > 160) errors.push("name is required and must be at most 160 characters.");
   if (description !== null && description.length > 500) errors.push("description must be at most 500 characters.");
-  if (!["ACTIVE", "INACTIVE"].includes(status)) errors.push("status must be ACTIVE or INACTIVE.");
-  return { errors, campusCode, name, description, status, isMain: body?.isMain === true };
+  if (status !== "ACTIVE" && status !== "INACTIVE") errors.push("status must be ACTIVE or INACTIVE.");
+  return { errors, campusCode, name, description, status: status === "INACTIVE" ? "INACTIVE" as const : "ACTIVE" as const, isMain: input.isMain === true };
 }
 schoolConfigRouter.get("/:organizationId/:schoolId/campus-registry", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "school.settings.manage"))) return;
@@ -155,7 +187,7 @@ schoolConfigRouter.get("/:organizationId/:schoolId/campus-inheritance/effective/
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "school.settings.manage"))) return;
   const campusId = String(req.params.campusId || "");
   const [rows, registry] = await withTenantContext(prisma, s, tx => Promise.all([
-    tx.$queryRaw<Array<{ campusId: string; parentCampusId: string | null; configDocument: any }>>`SELECT "campusId", "parentCampusId", "configDocument" FROM "CampusConfigInheritanceRecord" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId}`,
+    tx.$queryRaw<Array<{ campusId: string; parentCampusId: string | null; configDocument: unknown }>>`SELECT "campusId", "parentCampusId", "configDocument" FROM "CampusConfigInheritanceRecord" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId}`,
     tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "SchoolCampus" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId} AND "status"='ACTIVE'`
   ]));
   if (!registry.some(row => row.id === campusId)) return res.status(404).json({ error: "Active campus registry record not found" });
@@ -168,7 +200,7 @@ schoolConfigRouter.get("/:organizationId/:schoolId/campus-config/effective/:camp
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "school.settings.manage"))) return;
   const campusId = String(req.params.campusId || "");
   const [inheritanceRows, profile, workingDays, policies, campusRegistry] = await withTenantContext(prisma, s, async tx => Promise.all([
-    tx.$queryRaw<Array<{ campusId: string; parentCampusId: string | null; configDocument: any }>>`SELECT "campusId", "parentCampusId", "configDocument" FROM "CampusConfigInheritanceRecord" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId}`,
+    tx.$queryRaw<Array<{ campusId: string; parentCampusId: string | null; configDocument: unknown }>>`SELECT "campusId", "parentCampusId", "configDocument" FROM "CampusConfigInheritanceRecord" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId}`,
     tx.schoolProfile.findUnique({ where: { schoolId: s.schoolId } }),
     tx.schoolDayConfiguration.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId }, orderBy: { dayOfWeek: "asc" } }),
     tx.schoolPolicy.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId } }),
@@ -182,7 +214,7 @@ schoolConfigRouter.get("/:organizationId/:schoolId/campus-config/effective/:camp
     campusId, chain: resolved.chain,
     profile: overrides.profile === undefined ? profile : mergeCampusOverride(profile, overrides.profile),
     workingDays: overrides.working === undefined ? workingDays : mergeCampusOverride(workingDays, overrides.working),
-    policies: overrides.policies === undefined ? Object.fromEntries(policies.map((policy: any) => [policy.policyKey, policy.value])) : mergeCampusOverride(Object.fromEntries(policies.map((policy: any) => [policy.policyKey, policy.value])), overrides.policies)
+    policies: overrides.policies === undefined ? Object.fromEntries(policies.map(policy => [policy.policyKey, policy.value])) : mergeCampusOverride(Object.fromEntries(policies.map(policy => [policy.policyKey, policy.value])), overrides.policies)
   };
   return res.json({ data: effective });
 }));
@@ -208,6 +240,8 @@ schoolConfigRouter.put("/:organizationId/:schoolId/campus-inheritance/:campusId"
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "school.settings.manage"))) return;
   const campusId = String(req.params.campusId || ""); const doc = req.body?.configDocument ?? req.body; const errors = campusInheritanceErrors(doc, campusId);
   if (errors.length) return res.status(400).json({ error: "Invalid campus inheritance configuration", details: errors });
+  if (!isRecord(doc)) return res.status(400).json({ error: "Invalid campus inheritance configuration" });
+  const parentCampusId = typeof doc.parentCampusId === "string" ? doc.parentCampusId : null;
   // P410: serialize inheritance graph writes per school so concurrent updates cannot
   // validate against the same stale graph and create a cycle.
   const saved = await withTenantContext(prisma, s, async tx => {
@@ -217,15 +251,15 @@ schoolConfigRouter.put("/:organizationId/:schoolId/campus-inheritance/:campusId"
       tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "SchoolCampus" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId} AND "status"='ACTIVE'`
     ]);
     const activeCampusIds = new Set(registryRows.map(row => row.id));
-    if (!activeCampusIds.has(campusId)) return { error: "Campus registry record is required before inheritance can be saved", status: 404 };
-    if (doc.parentCampusId && !activeCampusIds.has(doc.parentCampusId)) return { error: "Parent campus must exist in the active campus registry", status: 400 };
-    const cycleErrors = campusInheritanceCycleErrors(campusId, doc.parentCampusId ?? null, existingRows);
-    if (cycleErrors.length) return { error: "Campus inheritance cycle rejected", details: cycleErrors, status: 409 };
+    if (!activeCampusIds.has(campusId)) return { kind: "error" as const, error: "Campus registry record is required before inheritance can be saved", status: 404 };
+    if (parentCampusId && !activeCampusIds.has(parentCampusId)) return { kind: "error" as const, error: "Parent campus must exist in the active campus registry", status: 400 };
+    const cycleErrors = campusInheritanceCycleErrors(campusId, parentCampusId, existingRows);
+    if (cycleErrors.length) return { kind: "error" as const, error: "Campus inheritance cycle rejected", details: cycleErrors, status: 409 };
     const id = randomUUID();
-    const result = await tx.$executeRaw`INSERT INTO "CampusConfigInheritanceRecord" ("id","organizationId","schoolId","campusId","parentCampusId","configDocument","updatedBy","createdAt","updatedAt") VALUES (${id},${s.organizationId},${s.schoolId},${campusId},${doc.parentCampusId ?? null},${JSON.stringify(doc)}::jsonb,${s.userId},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) ON CONFLICT ("organizationId","schoolId","campusId") DO UPDATE SET "parentCampusId"=EXCLUDED."parentCampusId", "configDocument"=EXCLUDED."configDocument", "updatedBy"=EXCLUDED."updatedBy", "updatedAt"=CURRENT_TIMESTAMP`;
-    return { saved: Number(result) > 0 };
+    const result = await tx.$executeRaw`INSERT INTO "CampusConfigInheritanceRecord" ("id","organizationId","schoolId","campusId","parentCampusId","configDocument","updatedBy","createdAt","updatedAt") VALUES (${id},${s.organizationId},${s.schoolId},${campusId},${parentCampusId},${JSON.stringify(doc)}::jsonb,${s.userId},CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) ON CONFLICT ("organizationId","schoolId","campusId") DO UPDATE SET "parentCampusId"=EXCLUDED."parentCampusId", "configDocument"=EXCLUDED."configDocument", "updatedBy"=EXCLUDED."updatedBy", "updatedAt"=CURRENT_TIMESTAMP`;
+    return { kind: "success" as const, saved: Number(result) > 0 };
   });
-  if ("error" in saved) return res.status(saved.status).json({ error: saved.error, ...(saved.details ? { details: saved.details } : {}) });
+  if (saved.kind === "error") return res.status(saved.status).json({ error: saved.error, ...(saved.details ? { details: saved.details } : {}) });
   await withTenantContext(prisma, s, tx => tx.auditLog.create({ data: { actorUserId:s.userId, organizationId:s.organizationId, schoolId:s.schoolId, action:"school.campus.inheritance.saved", resourceType:"CampusConfigInheritanceRecord", resourceId:campusId, outcome:"SUCCESS" } }));
   return res.json({ data: { campusId, saved: saved.saved } });
 }));
@@ -240,7 +274,7 @@ schoolConfigRouter.delete("/:organizationId/:schoolId/campus-inheritance/:campus
 // P390: enforce the guided onboarding prerequisites at the API boundary as well
 // as in the UI. Checks execute inside the same tenant-scoped transaction as the
 // configuration write to avoid relying on client-side gates.
-async function onboardingPrerequisites(tx: any, scopeValue: { organizationId: string; schoolId: string }) {
+async function onboardingPrerequisites(tx: Prisma.TransactionClient, scopeValue: { organizationId: string; schoolId: string }) {
   const [profile, currentYear] = await Promise.all([
     tx.schoolProfile.findUnique({ where: { schoolId: scopeValue.schoolId } }),
     tx.academicYear.findFirst({ where: { organizationId: scopeValue.organizationId, schoolId: scopeValue.schoolId, isCurrent: true, status: "ACTIVE" } })
@@ -260,7 +294,7 @@ schoolConfigRouter.get("/:organizationId/:schoolId/onboarding-progress", asyncRo
 schoolConfigRouter.put("/:organizationId/:schoolId/onboarding-progress", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "school.settings.manage"))) return;
   const currentStepKey = req.body?.currentStepKey;
-  if (typeof currentStepKey !== "string" || !onboardingStepKeys.includes(currentStepKey as any)) {
+  if (typeof currentStepKey !== "string" || !onboardingStepKeys.some(step => step === currentStepKey)) {
     return res.status(400).json({ error: "Invalid onboarding step key", allowed: onboardingStepKeys });
   }
   const saved = await withTenantContext(prisma, s, tx => tx.schoolOnboardingProgress.upsert({
@@ -290,7 +324,7 @@ schoolConfigRouter.get("/:organizationId/:schoolId/onboarding-assignments", asyn
 schoolConfigRouter.put("/:organizationId/:schoolId/onboarding-assignments/:taskKey", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "school.settings.manage"))) return;
   const taskKey = String(req.params.taskKey || "");
-  if (!onboardingTaskKeys.includes(taskKey as any)) return res.status(400).json({ error: "Invalid onboarding task key", allowed: onboardingTaskKeys });
+  if (!onboardingTaskKeys.some(task => task === taskKey)) return res.status(400).json({ error: "Invalid onboarding task key", allowed: onboardingTaskKeys });
   const assignedToUserId = req.body?.assignedToUserId;
   if (assignedToUserId !== null && (typeof assignedToUserId !== "string" || !assignedToUserId.trim())) return res.status(400).json({ error: "assignedToUserId must be a user ID or null" });
   const result = await withTenantContext(prisma, s, async tx => {
@@ -365,26 +399,28 @@ schoolConfigRouter.get("/:organizationId/:schoolId/readiness", asyncRoute(async 
 // scopes validate before mutation and use a single tenant-context transaction.
 schoolConfigRouter.post("/:organizationId/:schoolId/configuration-transfer/import", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s) return;
-  const transferScope = req.body?.scope;
-  const data = req.body?.data;
+  const requestBody = isRecord(req.body) ? req.body : {};
+  const transferScope = requestBody.scope;
+  const data = requestBody.data;
+  if (!isConfigurationTransferScope(transferScope)) return res.status(400).json({ error: "Unsupported configuration transfer scope" });
+  const transferData = isRecord(data) ? data : {};
   const permission = transferScope === "academic" || transferScope === "calendar" ? "academics.manage" : "school.settings.manage";
   if (!(await requirePermission(s, res, permission))) return;
-  if (!["profile", "working", "policies", "academic", "calendar"].includes(transferScope)) return res.status(400).json({ error: "Unsupported configuration transfer scope" });
   if (transferScope === "academic" && !await hasAcademicConfigurationEntitlement(s.organizationId, s.schoolId)) return res.status(402).json({ error: "Academic configuration is not included in the active subscription" });
   const result = await withTenantContext(prisma, s, async tx => {
-    const auditTransfer = (metadata: any) => tx.auditLog.create({ data: { actorUserId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, action: "school.configuration.transfer.imported", resourceType: "SchoolConfigurationTransfer", outcome: "SUCCESS", metadata } });
+    const auditTransfer = (metadata: Prisma.InputJsonValue) => tx.auditLog.create({ data: { actorUserId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, action: "school.configuration.transfer.imported", resourceType: "SchoolConfigurationTransfer", outcome: "SUCCESS", metadata } });
     if (transferScope === "profile") {
       const parsed = schoolProfileSchema.safeParse(data);
       if (!parsed.success) throw Object.assign(new Error("Invalid school profile transfer"), { status: 400, details: parsed.error.flatten() });
-      const saved = await tx.schoolProfile.upsert({ where: { schoolId: s.schoolId }, create: { ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId, displayName: parsed.data.displayName }, update: parsed.data });
+      const saved = await tx.schoolProfile.upsert({ where: { schoolId: s.schoolId }, create: withoutUndefined({ ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId, displayName: parsed.data.displayName }), update: withoutUndefined(parsed.data) });
       const metadata = { scope: transferScope, updated: 1, resourceId: saved.id }; await auditTransfer(metadata); return metadata;
     }
     if (transferScope === "working") {
-      const parsed = dayConfigurationSchema.safeParse(data?.days);
+      const parsed = dayConfigurationSchema.safeParse(transferData.days);
       if (!parsed.success) throw Object.assign(new Error("Invalid working-days transfer"), { status: 400, details: parsed.error.flatten() });
       const prereq = await onboardingPrerequisites(tx, s);
       if (!prereq.profileComplete) throw Object.assign(new Error("Complete school profile before importing working days"), { status: 409 });
-      const saved = await Promise.all(parsed.data.map(day => tx.schoolDayConfiguration.upsert({ where: { schoolId_dayOfWeek: { schoolId: s.schoolId, dayOfWeek: day.dayOfWeek } }, create: { ...day, organizationId: s.organizationId, schoolId: s.schoolId }, update: day })));
+      const saved = await Promise.all(parsed.data.map(day => tx.schoolDayConfiguration.upsert({ where: { schoolId_dayOfWeek: { schoolId: s.schoolId, dayOfWeek: day.dayOfWeek } }, create: withoutUndefined({ ...day, organizationId: s.organizationId, schoolId: s.schoolId }), update: withoutUndefined(day) })));
       const metadata = { scope: transferScope, updated: saved.length }; await auditTransfer(metadata); return metadata;
     }
     if (transferScope === "policies") {
@@ -393,44 +429,54 @@ schoolConfigRouter.post("/:organizationId/:schoolId/configuration-transfer/impor
       const prereq = await onboardingPrerequisites(tx, s);
       if (!prereq.profileComplete || !prereq.currentYear) throw Object.assign(new Error("Complete school profile and activate an academic year before importing policies"), { status: 409 });
       const updates = Object.entries(parsed.data).filter(([, value]) => value !== undefined);
-      const saved = await Promise.all(updates.map(([policyKey, value]) => tx.schoolPolicy.upsert({ where: { schoolId_policyKey: { schoolId: s.schoolId, policyKey } }, create: { organizationId: s.organizationId, schoolId: s.schoolId, policyKey, value: value as any, updatedBy: s.userId }, update: { value: value as any, updatedBy: s.userId } })));
+      const saved = await Promise.all(updates.map(([policyKey, value]) => tx.schoolPolicy.upsert({ where: { schoolId_policyKey: { schoolId: s.schoolId, policyKey } }, create: { organizationId: s.organizationId, schoolId: s.schoolId, policyKey, value: value as Prisma.InputJsonValue, updatedBy: s.userId }, update: { value: value as Prisma.InputJsonValue, updatedBy: s.userId } })));
       const metadata = { scope: transferScope, updated: saved.length }; await auditTransfer(metadata); return metadata;
     }
     if (transferScope === "academic") {
-      if (!Array.isArray(data?.academicYears) || data.academicYears.length > 100) throw Object.assign(new Error("Academic transfer must contain an academicYears array with at most 100 entries"), { status: 400 });
-      const parsedYears = data.academicYears.map((raw: any) => academicYearSchema.safeParse({ name: raw.name, code: raw.code, startsOn: raw.startsOn, endsOn: raw.endsOn, makeCurrent: raw.makeCurrent ?? false }));
-      const errors = parsedYears.flatMap((parsed: any, index: number) => parsed.success ? [] : [`Academic year ${index + 1}: ${JSON.stringify(parsed.error.flatten())}`]);
-      if (errors.length) throw Object.assign(new Error("Academic transfer validation failed"), { status: 400, details: errors });
-      const currentCount = parsedYears.filter((parsed: any) => parsed.data.makeCurrent).length;
+      const rawYears = transferData.academicYears;
+      if (!isUnknownArray(rawYears) || rawYears.length > 100) throw Object.assign(new Error("Academic transfer must contain an academicYears array with at most 100 entries"), { status: 400 });
+      const parsedYears = rawYears.map(raw => {
+        const year = isRecord(raw) ? raw : {};
+        return {
+          result: academicYearSchema.safeParse({
+            name: year.name,
+            code: year.code,
+            startsOn: year.startsOn,
+            endsOn: year.endsOn,
+            makeCurrent: year.makeCurrent ?? false
+          }),
+          terms: year.terms
+        };
+      });
+      const yearErrors = parsedYears.flatMap(({ result }, index) => result.success ? [] : [`Academic year ${index + 1}: ${JSON.stringify(result.error.flatten())}`]);
+      if (yearErrors.length) throw Object.assign(new Error("Academic transfer validation failed"), { status: 400, details: yearErrors });
+      const years = parsedYears.flatMap(({ result, terms }) => result.success ? [{ ...result.data, terms }] : []);
+      const currentCount = years.filter(year => year.makeCurrent).length;
       if (currentCount > 1) throw Object.assign(new Error("Transfer can mark at most one academic year as current"), { status: 400 });
       const existing = await tx.academicYear.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId }, select: { code: true } });
-      const codes = new Set(existing.map((year: any) => String(year.code).toLowerCase()));
+      const codes = new Set(existing.map(year => String(year.code).toLowerCase()));
       const incoming = new Set<string>();
-      for (const parsed of parsedYears as any[]) { const code = String(parsed.data.code).toLowerCase(); if (codes.has(code) || incoming.has(code)) throw Object.assign(new Error(`Academic year code ${parsed.data.code} already exists`), { status: 409 }); incoming.add(code); }
+      for (const year of years) { const code = year.code.toLowerCase(); if (codes.has(code) || incoming.has(code)) throw Object.assign(new Error(`Academic year code ${year.code} already exists`), { status: 409 }); incoming.add(code); }
       const created: string[] = [];
       let createdTerms = 0;
-      for (const parsed of parsedYears as any[]) {
-        const year = parsed.data;
+      for (const year of years) {
         if (year.makeCurrent) await tx.academicYear.updateMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, isCurrent: true }, data: { isCurrent: false, status: "COMPLETED" } });
         const row = await tx.academicYear.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, name: year.name, code: year.code, startsOn: toDate(year.startsOn), endsOn: toDate(year.endsOn), isCurrent: year.makeCurrent, status: year.makeCurrent ? "ACTIVE" : "DRAFT", createdBy: s.userId } });
         created.push(row.id);
-        if (!Array.isArray(year.terms) || year.terms.length > 100) throw Object.assign(new Error(`Terms for ${year.code} must be an array with at most 100 entries`), { status: 400 });
-        const parsedTerms = year.terms.map((term: any) => academicTermSchema.safeParse(term));
-        const termErrors = parsedTerms.flatMap((term: any, index: number) => term.success ? [] : [`${year.code} term ${index + 1}: ${JSON.stringify(term.error.flatten())}`]);
-        if (termErrors.length) throw Object.assign(new Error("Academic term validation failed"), { status: 400, details: termErrors });
+        if (!isUnknownArray(year.terms) || year.terms.length > 100) throw Object.assign(new Error(`Terms for ${year.code} must be an array with at most 100 entries`), { status: 400 });
+        const terms = parseTransferValues(year.terms, academicTermSchema, "Academic term validation failed", index => `${year.code} term ${index + 1}`);
         const termCodes = new Set<string>(), sequences = new Set<number>();
-        for (const term of parsedTerms as any[]) { const t = term.data; if (termCodes.has(t.code.toLowerCase()) || sequences.has(t.sequence)) throw Object.assign(new Error(`Duplicate term code or sequence in ${year.code}`), { status: 400 }); termCodes.add(t.code.toLowerCase()); sequences.add(t.sequence); if (t.startsOn < year.startsOn || t.endsOn > year.endsOn) throw Object.assign(new Error(`Term ${t.code} must fall within academic year ${year.code}`), { status: 400 }); }
-        for (const term of parsedTerms as any[]) { await tx.academicTerm.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: row.id, name: term.data.name, code: term.data.code, termType: term.data.termType, sequence: term.data.sequence, startsOn: toDate(term.data.startsOn), endsOn: toDate(term.data.endsOn) } }); createdTerms++; }
+        for (const term of terms) { if (termCodes.has(term.code.toLowerCase()) || sequences.has(term.sequence)) throw Object.assign(new Error(`Duplicate term code or sequence in ${year.code}`), { status: 400 }); termCodes.add(term.code.toLowerCase()); sequences.add(term.sequence); if (term.startsOn < year.startsOn || term.endsOn > year.endsOn) throw Object.assign(new Error(`Term ${term.code} must fall within academic year ${year.code}`), { status: 400 }); }
+        for (const term of terms) { await tx.academicTerm.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: row.id, name: term.name, code: term.code, termType: term.termType, sequence: term.sequence, startsOn: toDate(term.startsOn), endsOn: toDate(term.endsOn) } }); createdTerms++; }
       }
       const metadata = { scope: transferScope, createdYears: created.length, createdTerms }; await auditTransfer(metadata); return metadata;
     }
     if (transferScope === "calendar") {
-      const parsedCalendar = calendarSchema.safeParse(data?.calendar);
+      const parsedCalendar = calendarSchema.safeParse(transferData.calendar);
       if (!parsedCalendar.success) throw Object.assign(new Error("Invalid calendar transfer"), { status: 400, details: parsedCalendar.error.flatten() });
-      if (!Array.isArray(data?.events) || data.events.length > 500) throw Object.assign(new Error("Calendar transfer must contain an events array with at most 500 entries"), { status: 400 });
-      const parsedEvents = data.events.map((event: any) => calendarEventSchema.safeParse(event));
-      const errors = parsedEvents.flatMap((parsed: any, index: number) => parsed.success ? [] : [`Event ${index + 1}: ${JSON.stringify(parsed.error.flatten())}`]);
-      if (errors.length) throw Object.assign(new Error("Calendar event validation failed"), { status: 400, details: errors });
+      const rawEvents = transferData.events;
+      if (!isUnknownArray(rawEvents) || rawEvents.length > 500) throw Object.assign(new Error("Calendar transfer must contain an events array with at most 500 entries"), { status: 400 });
+      const events = parseTransferValues(rawEvents, calendarEventSchema, "Calendar event validation failed", index => `Event ${index + 1}`);
       const prereq = await onboardingPrerequisites(tx, s);
       if (!prereq.profileComplete || !prereq.currentYear) throw Object.assign(new Error("Complete school profile and activate an academic year before importing calendars"), { status: 409 });
       let academicYearId = prereq.currentYear.id;
@@ -441,8 +487,8 @@ schoolConfigRouter.post("/:organizationId/:schoolId/configuration-transfer/impor
       }
       if (parsedCalendar.data.isDefault) await tx.schoolCalendar.updateMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId }, data: { isDefault: false } });
       const calendar = await tx.schoolCalendar.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, name: parsedCalendar.data.name, academicYearId: academicYearId || null, isDefault: parsedCalendar.data.isDefault || false } });
-      for (const event of parsedEvents as any[]) await tx.calendarEvent.create({ data: { ...event.data, organizationId: s.organizationId, schoolId: s.schoolId, calendarId: calendar.id, startsAt: new Date(event.data.startsAt), endsAt: new Date(event.data.endsAt), createdBy: s.userId } });
-      const metadata = { scope: transferScope, calendarId: calendar.id, createdEvents: parsedEvents.length }; await auditTransfer(metadata); return metadata;
+      for (const event of events) await tx.calendarEvent.create({ data: withoutUndefined({ ...event, organizationId: s.organizationId, schoolId: s.schoolId, calendarId: calendar.id, startsAt: new Date(event.startsAt), endsAt: new Date(event.endsAt), createdBy: s.userId }) });
+      const metadata = { scope: transferScope, calendarId: calendar.id, createdEvents: events.length }; await auditTransfer(metadata); return metadata;
     }
     throw Object.assign(new Error("Unsupported transfer scope"), { status: 400 });
   });
@@ -461,8 +507,8 @@ schoolConfigRouter.put("/:organizationId/:schoolId/profile", asyncRoute(async (r
   if (!parsed.success) return res.status(400).json({ error: "Invalid school profile", details: parsed.error.flatten() });
   const result = await withTenantContext(prisma, s, tx => tx.schoolProfile.upsert({
     where: { schoolId: s.schoolId },
-    create: { ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId, displayName: parsed.data.displayName },
-    update: parsed.data
+    create: withoutUndefined({ ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId, displayName: parsed.data.displayName }),
+    update: withoutUndefined(parsed.data)
   }));
   await prisma.auditLog.create({
     data: { actorUserId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId,
@@ -506,8 +552,9 @@ schoolConfigRouter.post("/:organizationId/:schoolId/academic-years", asyncRoute(
 
 schoolConfigRouter.get("/:organizationId/:schoolId/academic-years/:academicYearId/terms", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s) return;
+  const academicYearId = String(req.params.academicYearId ?? "");
   const year = await withTenantContext(prisma, s, tx => tx.academicYear.findFirst({
-    where: { id: req.params.academicYearId, organizationId: s.organizationId, schoolId: s.schoolId }
+    where: { id: academicYearId, organizationId: s.organizationId, schoolId: s.schoolId }
   }));
   if (!year) return res.status(404).json({ error: "Academic year not found" });
   const terms = await withTenantContext(prisma, s, tx => tx.academicTerm.findMany({
@@ -519,10 +566,11 @@ schoolConfigRouter.get("/:organizationId/:schoolId/academic-years/:academicYearI
 
 schoolConfigRouter.post("/:organizationId/:schoolId/academic-years/:academicYearId/terms", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "academics.manage"))) return;
+  const academicYearId = String(req.params.academicYearId ?? "");
   const parsed = academicTermSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid academic term", details: parsed.error.flatten() });
   const result = await withTenantContext(prisma, s, async tx => {
-    const year = await tx.academicYear.findFirst({ where: { id: req.params.academicYearId, schoolId: s.schoolId, organizationId: s.organizationId } });
+    const year = await tx.academicYear.findFirst({ where: { id: academicYearId, schoolId: s.schoolId, organizationId: s.organizationId } });
     if (!year) return null;
     if (!year.isCurrent || year.status !== "ACTIVE") throw Object.assign(new Error("Academic terms can only be configured for the active current academic year"), { status: 409 });
     if (toDate(parsed.data.startsOn) < year.startsOn || toDate(parsed.data.endsOn) > year.endsOn) {
@@ -562,7 +610,7 @@ schoolConfigRouter.post("/:organizationId/:schoolId/calendars", asyncRoute(async
     }
     if (parsed.data.isDefault) await tx.schoolCalendar.updateMany({ where: { schoolId: s.schoolId, isDefault: true }, data: { isDefault: false } });
     return tx.schoolCalendar.create({
-      data: { organizationId: s.organizationId, schoolId: s.schoolId, ...parsed.data }
+      data: withoutUndefined({ organizationId: s.organizationId, schoolId: s.schoolId, ...parsed.data })
     });
   });
   if (!result) return res.status(404).json({ error: "Academic year not found" });
@@ -571,8 +619,9 @@ schoolConfigRouter.post("/:organizationId/:schoolId/calendars", asyncRoute(async
 
 schoolConfigRouter.get("/:organizationId/:schoolId/calendars/:calendarId/events", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s) return;
+  const calendarId = String(req.params.calendarId ?? "");
   const events = await withTenantContext(prisma, s, async tx => {
-    const calendar = await tx.schoolCalendar.findFirst({ where: { id: req.params.calendarId, schoolId: s.schoolId, organizationId: s.organizationId } });
+    const calendar = await tx.schoolCalendar.findFirst({ where: { id: calendarId, schoolId: s.schoolId, organizationId: s.organizationId } });
     if (!calendar) return null;
     return tx.calendarEvent.findMany({
       where: { calendarId: calendar.id, organizationId: s.organizationId, schoolId: s.schoolId },
@@ -585,17 +634,18 @@ schoolConfigRouter.get("/:organizationId/:schoolId/calendars/:calendarId/events"
 
 schoolConfigRouter.post("/:organizationId/:schoolId/calendars/:calendarId/events", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "academics.manage"))) return;
+  const calendarId = String(req.params.calendarId ?? "");
   const parsed = calendarEventSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid calendar event", details: parsed.error.flatten() });
   const result = await withTenantContext(prisma, s, async tx => {
-    const calendar = await tx.schoolCalendar.findFirst({ where: { id: req.params.calendarId, schoolId: s.schoolId, organizationId: s.organizationId } });
+    const calendar = await tx.schoolCalendar.findFirst({ where: { id: calendarId, schoolId: s.schoolId, organizationId: s.organizationId } });
     if (!calendar) return null;
     return tx.calendarEvent.create({
-      data: {
+      data: withoutUndefined({
         ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId,
         calendarId: calendar.id, startsAt: new Date(parsed.data.startsAt), endsAt: new Date(parsed.data.endsAt),
         createdBy: s.userId
-      }
+      })
     });
   });
   if (!result) return res.status(404).json({ error: "Calendar not found" });
@@ -620,8 +670,8 @@ schoolConfigRouter.put("/:organizationId/:schoolId/working-days", asyncRoute(asy
     return Promise.all(parsed.data.map(day =>
     tx.schoolDayConfiguration.upsert({
       where: { schoolId_dayOfWeek: { schoolId: s.schoolId, dayOfWeek: day.dayOfWeek } },
-      create: { ...day, organizationId: s.organizationId, schoolId: s.schoolId },
-      update: day
+      create: withoutUndefined({ ...day, organizationId: s.organizationId, schoolId: s.schoolId }),
+      update: withoutUndefined(day)
     })
   ));
   });
@@ -640,15 +690,15 @@ schoolConfigRouter.put("/:organizationId/:schoolId/policies", asyncRoute(async (
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "school.settings.manage"))) return;
   const parsed = schoolPolicySchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid school policy", details: parsed.error.flatten() });
-  const updates = Object.entries(parsed.data).map(([policyKey, value]) => ({ policyKey, value }));
+  const updates = Object.entries(parsed.data).flatMap(([policyKey, value]) => value === undefined ? [] : [{ policyKey, value }]);
   const results = await withTenantContext(prisma, s, async tx => {
     const prerequisites = await onboardingPrerequisites(tx, s);
     if (!prerequisites.profileComplete || !prerequisites.currentYear) throw Object.assign(new Error("Complete the school profile and activate the current academic year before configuring policies"), { status: 409 });
     return Promise.all(updates.map(item =>
     tx.schoolPolicy.upsert({
       where: { schoolId_policyKey: { schoolId: s.schoolId, policyKey: item.policyKey } },
-      create: { organizationId: s.organizationId, schoolId: s.schoolId, ...item, updatedBy: s.userId },
-      update: { value: item.value, version: { increment: 1 }, updatedBy: s.userId }
+      create: withoutUndefined({ organizationId: s.organizationId, schoolId: s.schoolId, ...item, updatedBy: s.userId }),
+      update: withoutUndefined({ value: item.value, version: { increment: 1 }, updatedBy: s.userId })
     })
   ));
   });

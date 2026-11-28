@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+
 /**
  * Restricts users carrying the built-in teacher role to students in their
  * currently active class/section assignments. Elevated school operators keep
@@ -5,7 +7,7 @@
  * intended to run inside withTenantContext.
  */
 export async function canTeacherAccessStudent(
-  tx: any,
+  tx: Prisma.TransactionClient,
   userId: string,
   organizationId: string,
   schoolId: string,
@@ -49,9 +51,10 @@ export async function canTeacherAccessStudent(
     select: { academicYearId: true, gradeLevelId: true, sectionName: true },
     take: 200,
   });
-  return enrollments.some(enrollment => assignments.some((assignment: any) =>
+  return enrollments.some(enrollment => assignments.some(assignment =>
     assignment.academicYearId === enrollment.academicYearId &&
     assignment.gradeLevelId === enrollment.gradeLevelId &&
     assignment.sectionName === (enrollment.sectionName || "")
   ));
 }
+

@@ -13,7 +13,7 @@ const backup=read("scripts/ops/backup-postgres.mjs");
 const restore=read("scripts/ops/restore-postgres.mjs");
 const ci=read(".github/workflows/ci.yml");
 const release=read(".github/workflows/production-release.yml");
-const gaps=read("MASTER-OPEN-GAPS-REGISTER.md");
+const gaps=read("docs/MASTER-OPEN-GAPS-REGISTER.md");
 for(const file of ["Dockerfile.api","Dockerfile.web","Dockerfile.backup","docker-compose.prod.yml",".env.prod.example","docker/nginx/production.conf.template","docker/nginx/snippets/school-proxy.conf","monitoring/prometheus.yml","monitoring/alert-rules.yml","monitoring/alertmanager.yml.template","monitoring/grafana/provisioning/datasources/prometheus.yml","monitoring/grafana/provisioning/dashboards/json/school-saas-api.json","scripts/ops/init-production-secrets.sh","scripts/ops/check-production-env.mjs","scripts/ops/deploy-production.sh","scripts/ops/backup-postgres.mjs","scripts/ops/restore-postgres.mjs"])assert.ok(exists(file),`${file} missing`);
 assert.ok(env.includes("secretFileMappings")&&env.includes("DATABASE_URL_FILE")&&env.includes("JWT_ACCESS_SECRET_FILE"),"mounted secret loader missing");
 for(const key of ["PLATFORM_SECRET_ENCRYPTION_KEY","PARENT_INVITE_ENCRYPTION_KEY","METRICS_BEARER_TOKEN","NOTIFICATION_SUPPRESSION_HASH_CURRENT_SECRET","S3_BUCKET"])assert.ok(env.includes(key),`production env validation missing ${key}`);
@@ -29,7 +29,7 @@ assert.ok(tracing.includes("traceparent")&&tracing.includes("X-Request-ID"),"W3C
 assert.ok(app.includes("requestTracingMiddleware")&&app.includes("traceId: trace?.traceId"),"request trace logging integration missing");
 assert.ok(ci.includes("pnpm-lock.yaml")&&ci.includes("--frozen-lockfile"),"CI frozen lockfile gate missing");
 assert.ok(release.includes("environment: production")&&release.includes("PRODUCTION_SSH_KNOWN_HOSTS"),"protected production deployment workflow missing");
-assert.ok(!exists("pnpm-lock.yaml")&&gaps.includes("P105-G001"),"missing lockfile must remain an explicit open gap");
+assert.ok(exists("pnpm-lock.yaml"),"authentic workspace lockfile missing");
+assert.ok(gaps.includes("P105-G001"),"historical P105 lockfile gap missing");
 for(const id of ["P105-G001","P105-G002","P105-G003","P105-G004","P105-G005","P105-G006","P105-G007","P105-G008","P105-G009","P105-G010","P105-G011","P105-G012","P105-G013","P105-G014","P105-G015"])assert.ok(gaps.includes(id),`${id} missing from gap register`);
-assert.equal(read("MASTER-OPEN-GAPS-REGISTER.md"),read("docs/MASTER-OPEN-GAPS-REGISTER.md"),"root/docs gap registers differ");
 console.log("P105 source verifier: PASS (production env/secrets/Docker/Compose/backup/restore/metrics/tracing/release/gaps)");

@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
 
 type Campus = { id: string; campusCode: string; name: string; description?: string | null; status: "ACTIVE" | "INACTIVE"; isMain: boolean; createdAt?: string; updatedAt?: string };
-const blank = { campusCode: "", name: "", description: "", status: "ACTIVE" as const, isMain: false };
+type CampusForm = { campusCode: string; name: string; description: string; status: "ACTIVE" | "INACTIVE"; isMain: boolean };
+const blank: CampusForm = { campusCode: "", name: "", description: "", status: "ACTIVE", isMain: false };
 
 export function CampusRegistryWorkspace({ apiBase, organizationId, schoolId, token }: { apiBase: string; organizationId: string; schoolId: string; token: string }) {
   const base = `${apiBase.replace(/\/+$/, "")}/api/v1/schools/${encodeURIComponent(organizationId)}/${encodeURIComponent(schoolId)}/campus-registry`;
   const [rows, setRows] = useState<Campus[]>([]);
-  const [form, setForm] = useState(blank);
+  const [form, setForm] = useState<CampusForm>(blank);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -17,12 +18,12 @@ export function CampusRegistryWorkspace({ apiBase, organizationId, schoolId, tok
     if (!response.ok) throw new Error(payload.error || payload.message || `Request failed (${response.status})`);
     return payload.data;
   }, [base, token]);
-  const load = useCallback(async () => { setBusy(true); setError(""); try { const data = await request(); setRows(Array.isArray(data) ? data : []); } catch (e: any) { setError(e?.message || "Unable to load campus registry"); } finally { setBusy(false); } }, [request]);
+  const load = useCallback(async () => { setBusy(true); setError(""); try { const data = await request(); setRows(Array.isArray(data) ? data : []); } catch (e) { setError(e instanceof Error ? e.message : "Unable to load campus registry"); } finally { setBusy(false); } }, [request]);
   useEffect(() => { void load(); }, [load]);
   function startEdit(row: Campus) { setEditingId(row.id); setForm({ campusCode: row.campusCode, name: row.name, description: row.description || "", status: row.status, isMain: row.isMain }); setNotice(""); }
   function resetForm() { setEditingId(null); setForm(blank); }
-  async function save(event: React.FormEvent) { event.preventDefault(); setBusy(true); setError(""); setNotice(""); try { const url = editingId ? `${base}/${encodeURIComponent(editingId)}` : base; await request(url, { method: editingId ? "PUT" : "POST", body: JSON.stringify(form) }); setNotice(editingId ? "Campus updated successfully." : "Campus created successfully."); resetForm(); const data = await request(); setRows(Array.isArray(data) ? data : []); } catch (e: any) { setError(e?.message || "Save failed"); } finally { setBusy(false); } }
-  async function archive(row: Campus) { if (!window.confirm(`Archive campus ${row.name} (${row.campusCode})?`)) return; setBusy(true); setError(""); setNotice(""); try { await request(`${base}/${encodeURIComponent(row.id)}`, { method: "DELETE" }); setNotice(`Campus ${row.name} archived.`); if (editingId === row.id) resetForm(); const data = await request(); setRows(Array.isArray(data) ? data : []); } catch (e: any) { setError(e?.message || "Archive failed"); } finally { setBusy(false); } }
+  async function save(event: React.FormEvent) { event.preventDefault(); setBusy(true); setError(""); setNotice(""); try { const url = editingId ? `${base}/${encodeURIComponent(editingId)}` : base; await request(url, { method: editingId ? "PUT" : "POST", body: JSON.stringify(form) }); setNotice(editingId ? "Campus updated successfully." : "Campus created successfully."); resetForm(); const data = await request(); setRows(Array.isArray(data) ? data : []); } catch (e) { setError(e instanceof Error ? e.message : "Save failed"); } finally { setBusy(false); } }
+  async function archive(row: Campus) { if (!window.confirm(`Archive campus ${row.name} (${row.campusCode})?`)) return; setBusy(true); setError(""); setNotice(""); try { await request(`${base}/${encodeURIComponent(row.id)}`, { method: "DELETE" }); setNotice(`Campus ${row.name} archived.`); if (editingId === row.id) resetForm(); const data = await request(); setRows(Array.isArray(data) ? data : []); } catch (e) { setError(e instanceof Error ? e.message : "Archive failed"); } finally { setBusy(false); } }
   return <section style={{ display: "grid", gap: 14, maxWidth: 1120 }}>
     <header><h2>Campus Registry</h2><p>Manage active campuses for this school. Campus codes are unique within the school. Main campus designation is maintained by the API.</p></header>
     {error && <div role="alert" style={{ border: "1px solid #c66", borderRadius: 8, padding: 10 }}>{error}</div>}

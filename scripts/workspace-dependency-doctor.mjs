@@ -28,18 +28,19 @@ for (const file of manifests) {
 const lockFiles = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock'].filter((f) => fs.existsSync(path.join(root, f)));
 const pmPin = pkg.packageManager || '';
 const expectedPnpm = /^pnpm@9\.15\.0$/;
-const command = (name) => {
-  const result = spawnSync(name, ['--version'], { encoding: 'utf8', timeout: 3000 });
+const command = (name, args = ['--version']) => {
+  const result = spawnSync(name, args, { encoding: 'utf8', timeout: 3000 });
   return result.status === 0 ? result.stdout.trim() : null;
 };
+const pnpm = command('pnpm') ?? command('corepack', ['pnpm', '--version']);
 const result = {
-  node: command('node'), npm: command('npm'), pnpm: command('pnpm'), corepack: command('corepack'),
+  node: command('node'), npm: command('npm'), pnpm, corepack: command('corepack'),
   packageManager: pmPin, packageManagerPinValid: expectedPnpm.test(pmPin),
   workspaceFile: fs.existsSync(path.join(root, 'pnpm-workspace.yaml')),
   manifestCount: manifests.length, uniqueWorkspaceNames: names.size,
   duplicateWorkspaceNames: duplicateNames, manifestErrors,
   lockFiles, lockfilePresent: lockFiles.includes('pnpm-lock.yaml'),
-  installReady: Boolean(command('pnpm') && expectedPnpm.test(pmPin) && fs.existsSync(path.join(root, 'pnpm-lock.yaml')) && manifestErrors.length === 0 && duplicateNames.length === 0)
+  installReady: Boolean(pnpm === '9.15.0' && expectedPnpm.test(pmPin) && fs.existsSync(path.join(root, 'pnpm-lock.yaml')) && manifestErrors.length === 0 && duplicateNames.length === 0)
 };
 console.log(JSON.stringify(result, null, 2));
 if (manifestErrors.length || duplicateNames.length || !result.packageManagerPinValid || !result.workspaceFile) process.exitCode = 1;

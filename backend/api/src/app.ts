@@ -34,7 +34,7 @@ import { authRouter } from "./modules/auth/auth.routes.js";
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import pinoHttp from 'pino-http';
+import { pinoHttp } from 'pino-http';
 import { randomUUID } from 'node:crypto';
 import { corsOrigins } from './config/env.js';
 import { logger } from './config/logger.js';
@@ -147,6 +147,7 @@ app.use((_req: Request, res: Response) => {
 });
 
 app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  void _next;
   logger.error({ err: error }, 'Unhandled request error');
   const status = typeof error === "object" && error !== null && "status" in error ? Number((error as {status: unknown}).status) : 500;
   const safeStatus = Number.isInteger(status) && status >= 400 && status < 600 ? status : 500;

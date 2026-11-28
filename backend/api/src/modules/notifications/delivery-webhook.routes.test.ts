@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   tx: {
     notificationDeliveryEvent: { findUnique: vi.fn(), create: vi.fn() },
     notificationOutbox: { findUnique: vi.fn(), update: vi.fn() },
+    hostelLeaveNotificationEvent: { updateMany: vi.fn() },
     notificationEmailSuppression: { findFirst: vi.fn() },
     notificationEmailSuppressionHashAlias: { findFirst: vi.fn(), create: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() },
     notificationEmailSuppressionAudit: { create: vi.fn() },
@@ -44,6 +45,7 @@ describe("notification delivery webhook route", () => {
     mocks.tx.notificationDeliveryEvent.create.mockReset().mockResolvedValue({ id: "event-row" });
     mocks.tx.notificationOutbox.findUnique.mockReset().mockResolvedValue({ id: "outbox_test_1", organizationId: "org_1", schoolId: "school_1", channel: "EMAIL", status: "DELIVERED", lastProviderEventAt: null });
     mocks.tx.notificationOutbox.update.mockReset().mockResolvedValue({ count: 1 });
+    mocks.tx.hostelLeaveNotificationEvent.updateMany.mockReset().mockResolvedValue({ count: 1 });
     mocks.tx.notificationEmailSuppression.findFirst.mockReset().mockResolvedValue(null);
     mocks.tx.notificationEmailSuppressionHashAlias.findFirst.mockReset().mockResolvedValue(null);
     mocks.tx.notificationEmailSuppressionHashAlias.create.mockReset().mockResolvedValue({ id: "alias-row" });
@@ -82,7 +84,7 @@ describe("notification delivery webhook route", () => {
     expect(response.status).toBe(413);
   });
   it("rejects invalid signatures before database access", async () => {
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", "t=1,v1=bad").send(event);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", "t=1,v1=bad").send(event);
     expect(response.status).toBe(401);
     expect(mocks.tx.notificationDeliveryEvent.findUnique).not.toHaveBeenCalled();
   });
@@ -96,7 +98,7 @@ describe("notification delivery webhook route", () => {
   it("returns idempotent success for an already recorded event with the same payload", async () => {
     const body = JSON.stringify(event);
     mocks.tx.notificationDeliveryEvent.findUnique.mockResolvedValue({ id: "existing", payloadSha256: createHash("sha256").update(body).digest("hex") });
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(200);
     expect(response.body.data.duplicate).toBe(true);
     expect(mocks.tx.notificationDeliveryEvent.create).not.toHaveBeenCalled();
@@ -104,7 +106,7 @@ describe("notification delivery webhook route", () => {
   it("rejects reuse of an event ID with a different payload", async () => {
     const body = JSON.stringify(event);
     mocks.tx.notificationDeliveryEvent.findUnique.mockResolvedValue({ id: "existing", payloadSha256: "0".repeat(64) });
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(409);
     expect(response.body.error.code).toBe("EVENT_ID_CONFLICT");
     expect(mocks.tx.notificationDeliveryEvent.create).not.toHaveBeenCalled();
@@ -113,7 +115,7 @@ describe("notification delivery webhook route", () => {
     const body = JSON.stringify(event);
     mocks.tx.notificationDeliveryEvent.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce({ payloadSha256: createHash("sha256").update(body).digest("hex") });
     mocks.tx.notificationDeliveryEvent.create.mockRejectedValue({ code: "P2002" });
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(200);
     expect(response.body.data.duplicate).toBe(true);
   });
@@ -121,7 +123,7 @@ describe("notification delivery webhook route", () => {
     const body = JSON.stringify(event);
     mocks.tx.notificationDeliveryEvent.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce({ payloadSha256: "f".repeat(64) });
     mocks.tx.notificationDeliveryEvent.create.mockRejectedValue({ code: "P2002" });
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(409);
     expect(response.body.error.code).toBe("EVENT_ID_CONFLICT");
   });
@@ -130,7 +132,7 @@ describe("notification delivery webhook route", () => {
     mocks.tx.notificationOutbox.findUnique.mockResolvedValue({ id: "outbox_test_1", organizationId: "org_1", schoolId: "school_1", channel: "EMAIL", status: "DELIVERED", lastProviderEventAt: null, recipientEmailHash: "a".repeat(64), recipientEmailHashVersion: "v2" });
     mocks.tx.$queryRaw.mockResolvedValue([{ id: "suppression-row" }]);
     const body = JSON.stringify(bounced);
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(200);
     expect(response.body.data.suppressionCreated).toBe(true);
     expect(mocks.tx.notificationEmailSuppressionHashAlias.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ suppressionId: "suppression-row", hashVersion: "v2", emailHash: "a".repeat(64) }) }));
@@ -141,7 +143,7 @@ describe("notification delivery webhook route", () => {
     mocks.tx.notificationOutbox.findUnique.mockResolvedValue({ id: "outbox_test_1", organizationId: "org_1", schoolId: "school_1", channel: "EMAIL", status: "DELIVERED", lastProviderEventAt: null, recipientEmailHash: "b".repeat(64), recipientEmailHashVersion: "v2" });
     mocks.tx.$queryRaw.mockResolvedValue([{ id: "suppression-complaint" }]);
     const body = JSON.stringify(complained);
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(200);
     expect(mocks.tx.$queryRaw).toHaveBeenCalled();
     expect(mocks.tx.notificationEmailSuppressionAudit.create).toHaveBeenCalled();
@@ -151,7 +153,7 @@ describe("notification delivery webhook route", () => {
     mocks.tx.notificationOutbox.findUnique.mockResolvedValue({ id: "outbox_test_1", organizationId: "org_1", schoolId: "school_1", channel: "EMAIL", status: "DELIVERED", lastProviderEventAt: null, recipientEmailHash: "c".repeat(64), recipientEmailHashVersion: "v2" });
     mocks.tx.notificationEmailSuppression.findFirst.mockResolvedValue({ status: "RELEASED", releasedAt: new Date("2026-11-18T09:00:00.000Z") });
     const body = JSON.stringify(bounced);
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(200);
     expect(mocks.tx.$queryRaw).not.toHaveBeenCalled();
     expect(mocks.tx.notificationEmailSuppressionAudit.create).not.toHaveBeenCalled();
@@ -159,20 +161,20 @@ describe("notification delivery webhook route", () => {
   it("does not create suppression when historical outbox has no recipient hash", async () => {
     const bounced = { ...event, id: "evt_bounce_legacy", type: "email.bounced" };
     const body = JSON.stringify(bounced);
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(200);
     expect(mocks.tx.$queryRaw).not.toHaveBeenCalled();
   });
   it("returns not found for a missing or non-email outbox", async () => {
     mocks.tx.notificationOutbox.findUnique.mockResolvedValue(null);
     const body = JSON.stringify(event);
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(404);
   });
   it("retains older events without overwriting newer outbox state", async () => {
     mocks.tx.notificationOutbox.findUnique.mockResolvedValue({ id: "outbox_test_1", organizationId: "org_1", schoolId: "school_1", channel: "EMAIL", status: "BOUNCED", lastProviderEventAt: new Date("2026-11-18T09:00:00.000Z") });
     const body = JSON.stringify(event);
-    const response = await request(makeApp()).post("/webhooks/test-provider").set("x-school-email-signature", signed(body)).send(body);
+    const response = await request(makeApp()).post("/webhooks/test-provider").set("content-type", "application/json").set("x-school-email-signature", signed(body)).send(body);
     expect(response.status).toBe(200);
     expect(mocks.tx.notificationDeliveryEvent.create).toHaveBeenCalled();
     expect(mocks.tx.notificationOutbox.update).not.toHaveBeenCalled();

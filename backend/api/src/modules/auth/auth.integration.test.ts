@@ -1,5 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import request from "supertest";
+
+vi.mock("./auth-rate-limit.js", () => {
+  const passThrough = (_req: unknown, _res: unknown, next: (error?: unknown) => void) => next();
+  return {
+    loginRateLimit: passThrough,
+    refreshRateLimit: passThrough,
+    registerRateLimit: passThrough,
+    passwordForgotRateLimit: passThrough,
+    passwordResetRateLimit: passThrough,
+    loginProgressiveProtection: passThrough,
+    mfaChallengeRateLimit: passThrough,
+    mfaEnrollRateLimit: passThrough,
+    recordAuthAbuseEvent: vi.fn(),
+    readAuthAbuseSummary: vi.fn(),
+    recordLoginFailure: vi.fn(),
+    clearLoginFailure: vi.fn(),
+  };
+});
+
 import { app } from "../../app.js";
 
 const authBase = "/api/v1/auth";

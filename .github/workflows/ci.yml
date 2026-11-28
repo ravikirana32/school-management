@@ -48,6 +48,17 @@ jobs:
         env:
           DATABASE_URL: postgresql://build:build@127.0.0.1:5432/build
         run: pnpm --filter @school-saas/api prisma:generate
+      - name: Validate Prisma schema
+        env:
+          DATABASE_URL: postgresql://build:build@127.0.0.1:5432/build
+        run: pnpm --filter @school-saas/api exec prisma validate
+      - name: Lint all workspaces
+        run: pnpm lint
+      - name: Test all workspaces
+        env:
+          NODE_ENV: test
+          ENV_FILE: ../../.env.example
+        run: pnpm test
       - name: Build API
         run: pnpm --filter @school-saas/api build
       - name: Typecheck API and all nine applications
@@ -92,5 +103,5 @@ jobs:
           scan-type: fs
           scan-ref: .
           severity: CRITICAL,HIGH
-          exit-code: "1"
+          exit-code: '1'
           ignore-unfixed: true

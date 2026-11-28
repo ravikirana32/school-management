@@ -12,10 +12,12 @@ export function verifyNotificationWebhookSignature(rawBody: Buffer, signature: s
     parts[key] = value;
   }
   if (Object.keys(parts).length !== 2 || !Object.hasOwn(parts, "t") || !Object.hasOwn(parts, "v1")) return false;
-  if (!/^\d{1,12}$/.test(parts.t) || !/^[a-f0-9]{64}$/i.test(parts.v1)) return false;
-  const timestamp = Number(parts.t);
+  const timestampText = parts.t;
+  const signatureHex = parts.v1;
+  if (!timestampText || !signatureHex || !/^\d{1,12}$/.test(timestampText) || !/^[a-f0-9]{64}$/i.test(signatureHex)) return false;
+  const timestamp = Number(timestampText);
   if (!Number.isSafeInteger(timestamp) || Math.abs(nowSeconds - timestamp) > 300) return false;
   const expected = createHmac("sha256", secret).update(`${timestamp}.`).update(rawBody).digest();
-  const supplied = Buffer.from(parts.v1, "hex");
+  const supplied = Buffer.from(signatureHex, "hex");
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }

@@ -13,6 +13,17 @@ type RosterItem = {
 type MarkStatus = "PRESENT"|"ABSENT"|"LATE"|"HALF_DAY"|"EXCUSED"|"LEAVE";
 type GradeOption = {id:string; name:string; code?:string};
 type SectionCapacity = {academicYearId:string; gradeLevelId:string; sectionName:string; capacity?:number; enrolledSeats?:number; reservedSeats?:number};
+type AttendanceReportEntry = {
+  student: RosterItem["student"];
+  attendance?: { status: MarkStatus; remarks?: string | null } | null;
+};
+type AttendanceReportSession = Session & { items: AttendanceReportEntry[] };
+type AttendanceRangeDay = {
+  date: string;
+  sessions: AttendanceReportSession[];
+};
+type MarkedAttendanceEntry = AttendanceReportEntry & { attendance: NonNullable<AttendanceReportEntry["attendance"]> };
+type AttendanceCorrectionRequest = { id:string; requestedStatus:MarkStatus; reason:string; studentId:string; attendanceId:string };
 const statuses:MarkStatus[]=["PRESENT","ABSENT","LATE","HALF_DAY","EXCUSED","LEAVE"];
 export function AttendanceWorkspace() {
   const session = useSchoolAdminSession();
@@ -31,11 +42,11 @@ export function AttendanceWorkspace() {
   const [remarks,setRemarks]=useState<Record<string,string>>({});
   const [correctionStatus,setCorrectionStatus]=useState<Record<string,MarkStatus>>({});
   const [correctionReason,setCorrectionReason]=useState<Record<string,string>>({});
-  const [correctionRequests,setCorrectionRequests]=useState<any[]>([]);
-  const [reportSessions,setReportSessions]=useState<any[]>([]);
+  const [correctionRequests,setCorrectionRequests]=useState<AttendanceCorrectionRequest[]>([]);
+  const [reportSessions,setReportSessions]=useState<AttendanceReportSession[]>([]);
   const [rangeStart,setRangeStart]=useState(new Date().toISOString().slice(0,10));
   const [rangeEnd,setRangeEnd]=useState(new Date().toISOString().slice(0,10));
-  const [rangeReports,setRangeReports]=useState<any[]>([]);
+  const [rangeReports,setRangeReports]=useState<AttendanceRangeDay[]>([]);
   const [reportBusy,setReportBusy]=useState(false);
   const [reportError,setReportError]=useState("");
   const [busy,setBusy]=useState(false);
@@ -71,9 +82,10 @@ export function AttendanceWorkspace() {
       catalogRequest(`/api/v1/${encodeURIComponent(organizationId)}/${encodeURIComponent(schoolId)}/admissions/capacities`)
     ]).then(([gradeData,capacityData])=>{
       if(cancelled)return;
-      const grades=Array.isArray(gradeData)?gradeData:[];
-      setGradeOptions(grades.map((g:any)=>({id:String(g.id),name:String(g.name||g.code||g.id),code:g.code?String(g.code):undefined})));
-      setSectionOptions(Array.isArray(capacityData)?capacityData.map((c:any)=>({academicYearId:String(c.academicYearId),gradeLevelId:String(c.gradeLevelId),sectionName:String(c.sectionName),capacity:Number(c.capacity||0),enrolledSeats:Number(c.enrolledSeats||0),reservedSeats:Number(c.reservedSeats||0)})):[]);
+      const grades:GradeOption[]=Array.isArray(gradeData)?gradeData as GradeOption[]:[];
+      setGradeOptions(grades.map(g=>({id:String(g.id),name:String(g.name||g.code||g.id),code:g.code?String(g.code):undefined})));
+      const capacities=Array.isArray(capacityData)?capacityData as SectionCapacity[]:[];
+      setSectionOptions(capacities.map(c=>({academicYearId:String(c.academicYearId),gradeLevelId:String(c.gradeLevelId),sectionName:String(c.sectionName),capacity:Number(c.capacity||0),enrolledSeats:Number(c.enrolledSeats||0),reservedSeats:Number(c.reservedSeats||0)})));
       setCatalogMessage("Grade and configured-section catalog loaded.");
     }).catch(e=>{if(!cancelled)setCatalogMessage(e instanceof Error?e.message:"Unable to load attendance grade/section catalog");}).finally(()=>{if(!cancelled)setCatalogBusy(false);});
     return ()=>{cancelled=true;};
@@ -206,10 +218,22 @@ export function AttendanceWorkspace() {
     }catch(e){setReportError(e instanceof Error?e.message:"Unable to generate attendance range report");setRangeReports([]);}finally{setReportBusy(false);}
   }
 
-  function csvCell(value:unknown){const text=String(value??"");return `\"${text.replace(/\"/g,'\"\"')}\"`;}
+  function csvCell(value:unknown){const text=String(value??"");return `"${text.replace(/"/g,'""')}"`;}
   function downloadCsv(filename:string, rows:unknown[][]){const csv=rows.map(row=>row.map(csvCell).join(",")).join("\r\n");const blob=new Blob(["\uFEFF",csv],{type:"text/csv;charset=utf-8"});const url=URL.createObjectURL(blob);const link=document.createElement("a");link.href=url;link.download=filename;link.click();URL.revokeObjectURL(url);}
   function exportDailyReport(){if(!reportSessions.length)return;const rows:unknown[][]=[["Date","Session ID","Grade","Section","Session Status","Student ID","Admission Number","Student Name","Attendance Status","Remarks"]];for(const session of reportSessions){for(const item of session.items||[]){rows.push([session.sessionDate,session.id,session.gradeLevelId,session.sectionName,session.status,item.student?.id,item.student?.admissionNumber,[item.student?.preferredName,item.student?.firstName,item.student?.middleName,item.student?.lastName].filter(Boolean).join(" "),item.attendance?.status||"UNMARKED",item.attendance?.remarks||""]);}}downloadCsv(`attendance-daily-${sessionDate}.csv`,rows);setMessage("Daily attendance CSV exported.");}
-  function exportRangeReport(){if(!rangeReports.length)return;const rows:unknown[][]=[["Date","Sessions","Roster","Marked","Present Equivalent","Absent","Late","Unmarked","Presence Rate (%)"]];for(const day of rangeReports){const entries=day.sessions.flatMap((session:any)=>session.items||[]);const marked=entries.filter((entry:any)=>entry.attendance);const present=marked.filter((entry:any)=>["PRESENT","LATE","HALF_DAY"].includes(entry.attendance.status)).length;const absent=marked.filter((entry:any)=>entry.attendance.status==="ABSENT").length;const late=marked.filter((entry:any)=>entry.attendance.status==="LATE").length;rows.push([day.date,day.sessions.length,entries.length,marked.length,present,absent,late,entries.length-marked.length,marked.length?Math.round(present/marked.length*1000)/10:0]);}downloadCsv(`attendance-range-${rangeStart}-to-${rangeEnd}.csv`,rows);setMessage("Historical attendance CSV exported.");}
+  function exportRangeReport(){
+    if(!rangeReports.length)return;
+    const rows:unknown[][]=[["Date","Sessions","Roster","Marked","Present Equivalent","Absent","Late","Unmarked","Presence Rate (%)"]];
+    for(const day of rangeReports){
+      const entries=day.sessions.flatMap(session=>session.items||[]);
+      const marked=entries.filter(entry=>entry.attendance);
+      const present=marked.filter(entry=>["PRESENT","LATE","HALF_DAY"].includes(entry.attendance!.status)).length;
+      const absent=marked.filter(entry=>entry.attendance!.status==="ABSENT").length;
+      const late=marked.filter(entry=>entry.attendance!.status==="LATE").length;
+      rows.push([day.date,day.sessions.length,entries.length,marked.length,present,absent,late,entries.length-marked.length,marked.length?Math.round(present/marked.length*1000)/10:0]);
+    }
+    downloadCsv(`attendance-range-${rangeStart}-to-${rangeEnd}.csv`,rows);setMessage("Historical attendance CSV exported.");
+  }
 
 
   async function saveMarks(){
@@ -289,13 +313,13 @@ export function AttendanceWorkspace() {
       {reportSessions.length>0&&<div className="form-actions"><button type="button" onClick={exportDailyReport}>Export daily report CSV</button></div>}
       <h4>Historical range summary (up to 31 days)</h4>
       <div className="form-grid"><label>From date<input type="date" value={rangeStart} onChange={e=>setRangeStart(e.target.value)} /></label><label>To date<input type="date" min={rangeStart} value={rangeEnd} onChange={e=>setRangeEnd(e.target.value)} /></label><button type="button" disabled={!configured||reportBusy||busy||!rangeStart||!rangeEnd||rangeEnd<rangeStart} onClick={()=>void generateRangeReport()}>{reportBusy?"Generating…":"Generate range report"}</button></div>
-      {rangeReports.length>0&&(()=>{const dailyRows=rangeReports.map(day=>{const entries=day.sessions.flatMap((session:any)=>session.items||[]);const marked=entries.filter((entry:any)=>entry.attendance);const present=marked.filter((entry:any)=>["PRESENT","LATE","HALF_DAY"].includes(entry.attendance.status)).length;return {date:day.date,sessions:day.sessions.length,roster:entries.length,marked:marked.length,present,absent:marked.filter((entry:any)=>entry.attendance.status==="ABSENT").length,late:marked.filter((entry:any)=>entry.attendance.status==="LATE").length,rate:marked.length?Math.round(present/marked.length*1000)/10:0};});const total=dailyRows.reduce((a,r)=>({sessions:a.sessions+r.sessions,marked:a.marked+r.marked,present:a.present+r.present,absent:a.absent+r.absent,late:a.late+r.late}),{sessions:0,marked:0,present:0,absent:0,late:0});return <><div className="attendance-report-summary"><div><strong>{dailyRows.length}</strong><span>Days</span></div><div><strong>{total.sessions}</strong><span>Sessions</span></div><div><strong>{total.marked}</strong><span>Marked</span></div><div><strong>{total.marked?Math.round(total.present/total.marked*1000)/10:0}%</strong><span>Presence rate</span></div></div><div className="attendance-table-wrap"><table className="attendance-table"><thead><tr><th>Date</th><th>Sessions</th><th>Roster</th><th>Marked</th><th>Present*</th><th>Absent</th><th>Late</th><th>Rate</th></tr></thead><tbody>{dailyRows.map(r=><tr key={r.date}><td>{r.date}</td><td>{r.sessions}</td><td>{r.roster}</td><td>{r.marked}</td><td>{r.present}</td><td>{r.absent}</td><td>{r.late}</td><td>{r.rate}%</td></tr>)}</tbody></table></div><p className="helper">*Present includes PRESENT, LATE and HALF_DAY. Unmarked entries are excluded from the presence-rate calculation.</p><div className="form-actions"><button type="button" onClick={exportRangeReport}>Export historical range CSV</button></div></>;})()}
+      {rangeReports.length>0&&(()=>{const dailyRows=rangeReports.map(day=>{const entries=day.sessions.flatMap(session=>session.items||[]);const marked=entries.filter(entry=>entry.attendance);const present=marked.filter(entry=>["PRESENT","LATE","HALF_DAY"].includes(entry.attendance!.status)).length;return {date:day.date,sessions:day.sessions.length,roster:entries.length,marked:marked.length,present,absent:marked.filter(entry=>entry.attendance!.status==="ABSENT").length,late:marked.filter(entry=>entry.attendance!.status==="LATE").length,rate:marked.length?Math.round(present/marked.length*1000)/10:0};});const total=dailyRows.reduce((a,r)=>({sessions:a.sessions+r.sessions,marked:a.marked+r.marked,present:a.present+r.present,absent:a.absent+r.absent,late:a.late+r.late}),{sessions:0,marked:0,present:0,absent:0,late:0});return <><div className="attendance-report-summary"><div><strong>{dailyRows.length}</strong><span>Days</span></div><div><strong>{total.sessions}</strong><span>Sessions</span></div><div><strong>{total.marked}</strong><span>Marked</span></div><div><strong>{total.marked?Math.round(total.present/total.marked*1000)/10:0}%</strong><span>Presence rate</span></div></div><div className="attendance-table-wrap"><table className="attendance-table"><thead><tr><th>Date</th><th>Sessions</th><th>Roster</th><th>Marked</th><th>Present*</th><th>Absent</th><th>Late</th><th>Rate</th></tr></thead><tbody>{dailyRows.map(r=><tr key={r.date}><td>{r.date}</td><td>{r.sessions}</td><td>{r.roster}</td><td>{r.marked}</td><td>{r.present}</td><td>{r.absent}</td><td>{r.late}</td><td>{r.rate}%</td></tr>)}</tbody></table></div><p className="helper">*Present includes PRESENT, LATE and HALF_DAY. Unmarked entries are excluded from the presence-rate calculation.</p><div className="form-actions"><button type="button" onClick={exportRangeReport}>Export historical range CSV</button></div></>;})()}
 
       {reportError&&<div className="attendance-error" role="alert">{reportError}</div>}
       {reportSessions.length>0&&(()=>{
-        const items=reportSessions.flatMap((item:any)=>item.items||[]);
-        const count=(status:MarkStatus)=>items.filter((i:any)=>i.attendance?.status===status).length;
-        const marked=items.filter((i:any)=>i.attendance).length;
+        const items=reportSessions.flatMap(item=>item.items||[]);
+        const count=(status:MarkStatus)=>items.filter(i=>i.attendance?.status===status).length;
+        const marked=items.filter(i=>i.attendance).length;
         const present=count("PRESENT")+count("LATE")+count("HALF_DAY");
         const percentage=marked?Math.round((present/marked)*1000)/10:0;
         return <>
@@ -310,10 +334,10 @@ export function AttendanceWorkspace() {
           </div>
           <p className="helper">*Presence rate counts PRESENT, LATE and HALF_DAY as present-equivalent, divided by recorded marks. Unmarked roster entries are excluded.</p>
           <div className="attendance-table-wrap"><table className="attendance-table"><thead><tr><th>Grade</th><th>Section</th><th>Session</th><th>Roster</th><th>Marked</th><th>Present</th><th>Absent</th><th>Late</th><th>Rate</th></tr></thead><tbody>
-            {reportSessions.map((item:any)=>{const list=item.items||[];const m=list.filter((i:any)=>i.attendance);const p=m.filter((i:any)=>["PRESENT","LATE","HALF_DAY"].includes(i.attendance.status)).length;const a=m.filter((i:any)=>i.attendance.status==="ABSENT").length;const l=m.filter((i:any)=>i.attendance.status==="LATE").length;return <tr key={item.id}><td>{item.gradeLevelId}</td><td>{item.sectionName||"—"}</td><td>{item.status}</td><td>{list.length}</td><td>{m.length}</td><td>{p}</td><td>{a}</td><td>{l}</td><td>{m.length?Math.round(p/m.length*1000)/10:0}%</td></tr>})}
+            {reportSessions.map(item=>{const list=item.items||[];const m:MarkedAttendanceEntry[]=list.filter((entry):entry is MarkedAttendanceEntry=>Boolean(entry.attendance));const p=m.filter(i=>["PRESENT","LATE","HALF_DAY"].includes(i.attendance.status)).length;const a=m.filter(i=>i.attendance.status==="ABSENT").length;const l=m.filter(i=>i.attendance.status==="LATE").length;return <tr key={item.id}><td>{item.gradeLevelId}</td><td>{item.sectionName||"—"}</td><td>{item.status}</td><td>{list.length}</td><td>{m.length}</td><td>{p}</td><td>{a}</td><td>{l}</td><td>{m.length?Math.round(p/m.length*1000)/10:0}%</td></tr>})}
           </tbody></table></div>
           <div className="attendance-table-wrap"><table className="attendance-table"><thead><tr><th>Student</th><th>Admission no.</th><th>Grade/Section</th><th>Status</th></tr></thead><tbody>
-            {reportSessions.flatMap((item:any)=>(item.items||[]).map((student:any)=><tr key={`${item.id}-${student.student.id}`}><td>{student.student.preferredName||[student.student.firstName,student.student.middleName,student.student.lastName].filter(Boolean).join(" ")}</td><td>{student.student.admissionNumber}</td><td>{item.gradeLevelId} / {item.sectionName||"—"}</td><td>{student.attendance?.status||"UNMARKED"}</td></tr>))}
+            {reportSessions.flatMap(item=>(item.items||[]).map(student=><tr key={`${item.id}-${student.student.id}`}><td>{student.student.preferredName||[student.student.firstName,student.student.middleName,student.student.lastName].filter(Boolean).join(" ")}</td><td>{student.student.admissionNumber}</td><td>{item.gradeLevelId} / {item.sectionName||"—"}</td><td>{student.attendance?.status||"UNMARKED"}</td></tr>))}
           </tbody></table></div>
         </>
       })()}
@@ -323,7 +347,7 @@ export function AttendanceWorkspace() {
       <h3>Attendance correction review</h3>
       <p className="helper">School administrators can review pending correction requests. Review access is enforced by the API.</p>
       <div className="form-actions"><button type="button" disabled={!configured||busy} onClick={()=>void loadCorrectionRequests()}>Load pending requests</button></div>
-      {correctionRequests.length===0?<p className="helper">No pending correction requests loaded.</p>:correctionRequests.map((item:any)=><div className="attendance-session" key={item.id}><b>{item.requestedStatus}</b><span>{item.reason}</span><small>{item.studentId} · {item.attendanceId}</small><div className="form-actions"><button type="button" disabled={busy} onClick={()=>void reviewCorrection(item.id,"APPROVED")}>Approve</button><button type="button" disabled={busy} onClick={()=>void reviewCorrection(item.id,"REJECTED")}>Reject</button></div></div>)}
+      {correctionRequests.length===0?<p className="helper">No pending correction requests loaded.</p>:correctionRequests.map(item=><div className="attendance-session" key={item.id}><b>{item.requestedStatus}</b><span>{item.reason}</span><small>{item.studentId} · {item.attendanceId}</small><div className="form-actions"><button type="button" disabled={busy} onClick={()=>void reviewCorrection(item.id,"APPROVED")}>Approve</button><button type="button" disabled={busy} onClick={()=>void reviewCorrection(item.id,"REJECTED")}>Reject</button></div></div>)}
     </div>
     {busy&&<p className="helper">Working…</p>}
   </section>;

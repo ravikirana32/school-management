@@ -2,7 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 
 type PlannerItem = { id?: string; title?: string; subjectName?: string; eventType?: string; startsAt?: string; endsAt?: string; date?: string; dayOfWeek?: number; periodNumber?: number; startTime?: string; endTime?: string; room?: string; description?: string; status?: string };
-type Request = (path: string, init?: RequestInit) => Promise<any>;
+type PlannerResponse = {
+  data?: PlannerItem[];
+  slots?: PlannerItem[];
+  events?: PlannerItem[];
+  exams?: PlannerItem[];
+};
+type Request = (path: string, init?: RequestInit) => Promise<PlannerResponse>;
 const dayLabel = (date: Date) => date.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 const toDateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
 const mondayOf = (date: Date) => { const result = new Date(date); result.setDate(result.getDate()-((result.getDay()+6)%7)); result.setHours(12,0,0,0); return result; };

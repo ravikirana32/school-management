@@ -5,10 +5,11 @@ type RequestRow={id:string;requestType:string;subjectType:string;subjectId:strin
 type HoldRow={id:string;targetType:string;targetId:string;reason:string;placedAt:string;releasedAt?:string|null};
 type PolicyRow={id:string;recordType:string;retentionDays:number;enabled:boolean};
 type ConsentEvent={id:string;guardianId:string;eventType:string;consentVersion:string;occurredAt:string;noticeSnapshot:string};
+type RetentionPreviewRow={id:string;recordType:string;blockedByLegalHold:boolean};
 export function DataGovernanceWorkspace(){
  const {api,token,org,school,request}=useSchoolAdminSession();
  const prefix=`${api}/api/v1/${encodeURIComponent(org)}/${encodeURIComponent(school)}`;
- const [requests,setRequests]=useState<RequestRow[]>([]),[holds,setHolds]=useState<HoldRow[]>([]),[policies,setPolicies]=useState<PolicyRow[]>([]),[preview,setPreview]=useState<any[]>([]),[consents,setConsents]=useState<ConsentEvent[]>([]);
+ const [requests,setRequests]=useState<RequestRow[]>([]),[holds,setHolds]=useState<HoldRow[]>([]),[policies,setPolicies]=useState<PolicyRow[]>([]),[preview,setPreview]=useState<RetentionPreviewRow[]>([]),[consents,setConsents]=useState<ConsentEvent[]>([]);
  const [requestType,setRequestType]=useState("ACCESS"),[subjectType,setSubjectType]=useState("STUDENT"),[subjectId,setSubjectId]=useState(""),[requesterName,setRequesterName]=useState(""),[requesterEmail,setRequesterEmail]=useState(""),[reason,setReason]=useState("");
  const [targetType,setTargetType]=useState("STUDENT_DOCUMENT"),[targetId,setTargetId]=useState(""),[holdReason,setHoldReason]=useState("");
  const [recordType,setRecordType]=useState("STUDENT_DOCUMENT"),[retentionDays,setRetentionDays]=useState("3650");

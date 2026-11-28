@@ -3,7 +3,7 @@ import express from "express";
 import request from "supertest";
 
 const redisMock = vi.hoisted(() => ({ counters: new Map<string, number>(), fail: false }));
-vi.mock("ioredis", () => ({ default: class MockRedis {
+vi.mock("ioredis", () => ({ Redis: class MockRedis {
   status = "wait";
   async connect() { this.status = "ready"; }
   async eval(_script: string, _keys: number, key: string, window: string) {

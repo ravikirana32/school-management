@@ -1,25 +1,31 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
 
-const root = process.cwd();
-const pairs = [
-  ['MASTER-ACTIVE-GAPS-REGISTER.md', 'docs/MASTER-ACTIVE-GAPS-REGISTER.md'],
-  ['MASTER-ACTIVE-GAPS-REGISTER.md', 'docs/phases/MASTER-ACTIVE-GAPS-REGISTER.md'],
-  ['MASTER-OPEN-GAPS-REGISTER.md', 'docs/MASTER-OPEN-GAPS-REGISTER.md'],
-  ['MASTER-OPEN-GAPS-REGISTER.md', 'docs/phases/MASTER-OPEN-GAPS-REGISTER.md'],
-  ['FINAL-DETAILS-ALL-FEATURES.md', 'docs/FINAL-DETAILS-ALL-FEATURES.md'],
-  ['CHANGELOG.md', 'docs/CHANGELOG.md'],
+const canonicalDocs = [
+  'docs/MASTER-ACTIVE-GAPS-REGISTER.md',
+  'docs/MASTER-OPEN-GAPS-REGISTER.md',
+  'docs/FINAL-DETAILS-ALL-FEATURES.md',
 ];
 let passed = 0;
-for (const [source, mirror] of pairs) {
-  const a = readFileSync(resolve(root, source));
-  const b = readFileSync(resolve(root, mirror));
-  if (a.equals(b)) {
+for (const path of canonicalDocs) {
+  if (existsSync(path)) {
     passed++;
-    console.log(`PASS mirror parity: ${source} == ${mirror}`);
+    console.log(`PASS canonical documentation exists: ${path}`);
   } else {
-    console.error(`FAIL mirror parity: ${source} != ${mirror}`);
+    console.error(`FAIL canonical documentation missing: ${path}`);
   }
 }
-console.log(`C2-01 documentation/register mirror gate: ${passed}/${pairs.length} PASS`);
-if (passed !== pairs.length) process.exit(1);
+const duplicateRootDocs = [
+  'MASTER-ACTIVE-GAPS-REGISTER.md',
+  'MASTER-OPEN-GAPS-REGISTER.md',
+  'FINAL-DETAILS-ALL-FEATURES.md',
+];
+for (const path of duplicateRootDocs) {
+  if (!existsSync(path)) {
+    passed++;
+    console.log(`PASS duplicate root documentation absent: ${path}`);
+  } else {
+    console.error(`FAIL duplicate root documentation remains: ${path}`);
+  }
+}
+console.log(`C2-01 canonical documentation gate: ${passed}/${canonicalDocs.length + duplicateRootDocs.length} PASS`);
+if (passed !== canonicalDocs.length + duplicateRootDocs.length) process.exit(1);

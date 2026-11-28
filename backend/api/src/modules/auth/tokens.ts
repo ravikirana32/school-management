@@ -30,7 +30,7 @@ export async function verifyAccessToken(token: string): Promise<AccessClaims> {
   return {
     sub: payload.sub,
     sessionId: payload.sessionId,
-    organizationId: typeof payload.organizationId === "string" ? payload.organizationId : undefined,
-    schoolId: typeof payload.schoolId === "string" ? payload.schoolId : undefined
+    ...(typeof payload.organizationId === "string" ? { organizationId: payload.organizationId } : {}),
+    ...(typeof payload.schoolId === "string" ? { schoolId: payload.schoolId } : {})
   };
 }

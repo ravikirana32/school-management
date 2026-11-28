@@ -8,7 +8,7 @@ const pdf=read("backend/api/src/modules/report-cards/report-card-pdf.ts");
 const routes=read("backend/api/src/modules/report-cards/report-card.routes.ts");
 const ui=read("apps/school-admin/src/ReportCardGovernanceWorkspace.tsx");
 const pkg=JSON.parse(read("backend/api/package.json"));
-const gaps=read("MASTER-OPEN-GAPS-REGISTER.md");
+const gaps=read("docs/MASTER-OPEN-GAPS-REGISTER.md");
 for(const field of ["accessibilityTagged","accessibilityProfile","documentLanguage"])assert.ok(schema.includes(field),`artifact metadata ${field} missing`);
 for(const field of ["layout String","language String"])assert.ok(schema.includes(field),`template field ${field} missing`);
 for(const field of ["accessibilityTagged","accessibilityProfile","documentLanguage","layout","language"])assert.ok(migration.includes(`"${field}"`),`migration field ${field} missing`);
@@ -24,5 +24,4 @@ assert.ok(pdf.includes("UNSUPPORTED_FONT_SCRIPT"),"unsupported font-script guard
 for(const font of ["NotoSans-Regular.ttf","NotoSansDevanagari-Regular.ttf","NotoSansBengali-Regular.ttf","NotoSansGurmukhi-Regular.ttf","NotoSansGujarati-Regular.ttf","NotoSansTamil-Regular.ttf","NotoSansTelugu-Regular.ttf","NotoSansKannada-Regular.ttf","NotoSansMalayalam-Regular.ttf"])assert.ok(fs.existsSync(path.join(process.cwd(),"backend/api/assets/fonts/noto",font)),`font asset ${font} missing`);
 assert.ok(fs.existsSync(path.join(process.cwd(),"backend/api/assets/fonts/dejavu/DejaVuSans.ttf")),"DejaVu font asset missing");
 assert.ok(fs.existsSync(path.join(process.cwd(),"backend/api/assets/fonts/dejavu/LICENSE.txt")),"DejaVu license missing");
-assert.equal(read("MASTER-OPEN-GAPS-REGISTER.md"),read("docs/MASTER-OPEN-GAPS-REGISTER.md"),"root/docs gap registers differ");
 console.log("P104 source verifier: PASS (tagged PDF/UA target/structure/RTL/fonts/templates/artifact metadata/routes/gaps)");

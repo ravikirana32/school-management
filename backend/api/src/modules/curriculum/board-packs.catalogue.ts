@@ -12,7 +12,7 @@ export const boardCurriculumPacks = [
     stageKeys: ["PRE_PRIMARY", "PRIMARY", "MIDDLE", "SECONDARY", "SENIOR_SECONDARY"],
     competencyDomains: ["LANGUAGE_AND_COMMUNICATION", "MATHEMATICS", "SCIENCE", "SOCIAL_SCIENCE", "ARTS_AND_CULTURE", "PHYSICAL_WELLBEING", "DIGITAL_LITERACY", "VOCATIONAL_AND_LIFE_SKILLS"],
     configurationGuidance: ["Map locally approved grade/subject outcomes to the school curriculum version.", "Record source references and effective dates for imported syllabus content."],
-    provenance: "Starter metadata authored for configuration; not an official CBSE syllabus or outcome list.",
+    provenance: "Starter metadata authored for configuration; not official CBSE syllabus or outcome list.",
     contentStatus: "STARTER_METADATA"
   },
   {
@@ -45,7 +45,7 @@ export const boardCurriculumPacks = [
     stageKeys: ["PRE_PRIMARY", "PRIMARY", "MIDDLE", "SECONDARY", "SENIOR_SECONDARY"],
     competencyDomains: ["LANGUAGES", "MATHEMATICS", "SCIENCES", "SOCIAL_SCIENCES", "ARTS", "WORK_AND_SKILLS", "HEALTH_AND_PHYSICAL_EDUCATION"],
     configurationGuidance: ["Select the state/region before loading any locally maintained content.", "Do not treat this generic starter as a state-specific syllabus; enter current approved source references."],
-    provenance: "Generic starter metadata; state-specific content is intentionally not supplied.",
+    provenance: "Generic starter metadata; not official state-specific content, which is intentionally not supplied.",
     contentStatus: "STARTER_METADATA"
   },
   {
@@ -78,12 +78,13 @@ export const boardCurriculumPacks = [
     stageKeys: ["CUSTOM"],
     competencyDomains: ["CUSTOM_DOMAIN"],
     configurationGuidance: ["Define locally approved stages, domains, outcomes, subjects, and assessment mappings.", "Keep source references and review dates with custom content."],
-    provenance: "Blank configurable starter; no external curriculum content included.",
+    provenance: "Blank configurable starter; not official curriculum content and no external content is included.",
     contentStatus: "STARTER_METADATA"
   }
 ] as const;
 
 
 export function getBoardCurriculumPack(boardKey: string) {
-  return boardCurriculumPacks.find(pack => pack.boardKey === boardKey) ?? null;
+  const normalizedBoardKey = boardKey.trim().toUpperCase();
+  return boardCurriculumPacks.find(pack => pack.boardKey === normalizedBoardKey) ?? null;
 }

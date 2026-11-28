@@ -157,7 +157,7 @@ function AdminWorkspace() {
   const [staffName, setStaffName] = useState("");
   const [staffRole, setStaffRole] = useState("Teacher");
   const [staffRows, setStaffRows] = useState<{ employeeNo: string; name: string; role: string }[]>([]);
-  const [roleRows, setRoleRows] = useState(["School Admin", "HR Manager", "Principal", "Department Head", "Teacher", "Front Office"]);
+  const [roleRows] = useState(["School Admin", "HR Manager", "Principal", "Department Head", "Teacher", "Front Office"]);
   const [yearName, setYearName] = useState("2027–2028");
   const [yearStart, setYearStart] = useState("2027-04-01");
   const [yearEnd, setYearEnd] = useState("2028-03-31");

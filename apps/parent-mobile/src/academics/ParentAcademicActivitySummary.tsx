@@ -21,8 +21,8 @@ export function summarizeParentAcademicActivity(attendance: AttendanceRow[], hom
   const normalized = (value?: string | null) => String(value || "").trim().toUpperCase();
   const present = attendance.filter(row => ["PRESENT", "LATE", "ON_TIME"].includes(normalized(row.status))).length;
   const absent = attendance.filter(row => ["ABSENT", "ABSENT_UNEXCUSED", "ABSENT_EXCUSED"].includes(normalized(row.status))).length;
-  const submitted = homework.filter(row => Boolean(row.submission?.submittedAt) || ["SUBMITTED", "GRADED", "COMPLETED"].includes(normalized(row.submission?.status))).length;
-  const pendingRows = homework.filter(row => !Boolean(row.submission?.submittedAt) && !["SUBMITTED", "GRADED", "COMPLETED"].includes(normalized(row.submission?.status)));
+  const submitted = homework.filter(row => row.submission?.submittedAt || ["SUBMITTED", "GRADED", "COMPLETED"].includes(normalized(row.submission?.status))).length;
+  const pendingRows = homework.filter(row => !row.submission?.submittedAt && !["SUBMITTED", "GRADED", "COMPLETED"].includes(normalized(row.submission?.status)));
   const overdue = pendingRows.filter(row => row.dueAt && Number.isFinite(Date.parse(row.dueAt)) && Date.parse(row.dueAt) < now).length;
   const latest = [...reportCards].filter(row => row.publishedAt && Number.isFinite(Date.parse(row.publishedAt))).sort((a, b) => Date.parse(b.publishedAt!) - Date.parse(a.publishedAt!))[0];
   return {

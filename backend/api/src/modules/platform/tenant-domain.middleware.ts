@@ -1,12 +1,11 @@
 import type { Request, Response, NextFunction } from "express";
+import { isIP } from "node:net";
 import { withPlatformContext } from "../auth/tenant-context.js";
 import { prisma } from "../../lib/prisma.js";
 
-declare global {
-  namespace Express {
-    interface Request {
-      tenantRouting?: { organizationId: string; hostname: string };
-    }
+declare module "express" {
+  interface Request {
+    tenantRouting?: { organizationId: string; hostname: string };
   }
 }
 
@@ -18,8 +17,8 @@ declare global {
 export async function resolveTenantDomain(req: Request, res: Response, next: NextFunction) {
   try {
     if (!req.path.startsWith("/api/v1/")) return next();
-    const rawHost = String(req.get("host") || "").split(":")[0].toLowerCase().replace(/\.$/, "");
-    if (!rawHost || rawHost === "localhost" || rawHost.endsWith(".localhost")) return next();
+    const rawHost = (String(req.get("host") || "").split(":")[0] ?? "").toLowerCase().replace(/\.$/, "");
+    if (!rawHost || isIP(rawHost) || rawHost === "localhost" || rawHost.endsWith(".localhost")) return next();
     const mapping = await withPlatformContext(prisma, tx => tx.tenantCustomDomain.findFirst({
       where: { hostname: rawHost, status: "ACTIVE" },
       select: { organizationId: true, hostname: true }
@@ -31,7 +30,7 @@ export async function resolveTenantDomain(req: Request, res: Response, next: Nex
     if (segments[0] === "api" && segments[1] === "v1") {
       const route = segments[2];
       if (route === "platform" || route === "public" || route === "auth" || route === "webhooks") return next();
-      const orgId = ["organizations", "billing", "schools"].includes(route) ? segments[3] : route;
+      const orgId = ["organizations", "billing", "schools"].includes(route ?? "") ? segments[3] : route;
       if (orgId && orgId !== mapping.organizationId) {
         return res.status(404).json({ error: "Tenant route does not match this custom domain" });
       }

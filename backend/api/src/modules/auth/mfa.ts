@@ -50,8 +50,10 @@ export function validTotpStep(secret: string, code: string, now = Date.now()): b
     const step = counter + drift;
     const buffer = Buffer.alloc(8); buffer.writeBigUInt64BE(BigInt(step));
     const digest = createHmac("sha1", key).update(buffer).digest();
-    const offset = digest[digest.length - 1] & 0x0f;
-    const binary = ((digest[offset] & 0x7f) << 24) | ((digest[offset + 1] & 0xff) << 16) | ((digest[offset + 2] & 0xff) << 8) | (digest[offset + 3] & 0xff);
+    const lastByte = digest[digest.length - 1];
+    if (lastByte === undefined) return null;
+    const offset = lastByte & 0x0f;
+    const binary = ((digest[offset]! & 0x7f) << 24) | ((digest[offset + 1]! & 0xff) << 16) | ((digest[offset + 2]! & 0xff) << 8) | (digest[offset + 3]! & 0xff);
     const expected = String(binary % 1_000_000).padStart(6, "0");
     const a = Buffer.from(expected), b = Buffer.from(code);
     if (timingSafeEqual(a, b)) return BigInt(step);

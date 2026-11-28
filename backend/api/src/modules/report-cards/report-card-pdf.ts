@@ -2,6 +2,7 @@ import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
 import { detectDirection, render as renderBidi } from "bidi-shaper";
 import { textBidi } from "bidi-shaper/pdfkit";
+import type { PdfKitDocLike } from "bidi-shaper/pdfkit";
 import { fileURLToPath } from "node:url";
 
 export type ReportCardPdfInput = {
@@ -28,6 +29,8 @@ export type ReportCardPdfInput = {
   language?: string | null;
   layout?: "STANDARD" | "COMPACT" | "LARGE_PRINT";
 };
+
+type PdfTextOptions = PDFKit.Mixins.TextOptions & { x?: number; y?: number; fontSize?: number; fillColor?: string; align?: "left" | "center" | "right" | "justify"; continued?: boolean; bidi?: { direction: "auto"; paragraphs: "split" } };
 
 const fontPath = (name: string) => fileURLToPath(new URL(`../../../assets/fonts/noto/${name}`, import.meta.url));
 const rtlFontPath = fileURLToPath(new URL("../../../assets/fonts/dejavu/DejaVuSans.ttf", import.meta.url));
@@ -71,10 +74,12 @@ function splitFontRuns(value: string): Array<{ text: string; font: string }> {
   }
   const runs: Array<{ text: string; font: string }> = [];
   for (let i = 0; i < chars.length; i++) {
+    const character = chars[i];
+    if (character === undefined) continue;
     const font = scripts[i] || "Latin";
     const last = runs[runs.length - 1];
-    if (last && last.font === font) last.text += chars[i];
-    else runs.push({ text: chars[i], font });
+    if (last && last.font === font) last.text += character;
+    else runs.push({ text: character, font });
   }
   return runs;
 }
@@ -84,7 +89,8 @@ function contrastRatio(hex: string, background = "#FFFFFF") {
     const normalized = value.replace("#", "");
     const channels = [0, 2, 4].map(offset => parseInt(normalized.slice(offset, offset + 2), 16) / 255)
       .map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2);
-    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+    const [red = 0, green = 0, blue = 0] = channels;
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
   };
   try {
     const a = luminance(hex), b = luminance(background);
@@ -97,7 +103,7 @@ function accessibleBrandColor(input?: string | null) {
   return contrastRatio(value) >= 4.5 ? value : "#1F2937";
 }
 
-function addText(doc: any, children: any[], logicalText: string, options: any, tag: "H1" | "H2" | "P" = "P", language = "en-IN") {
+function addText(doc: PDFKit.PDFDocument, children: PDFKit.PDFStructureElement[], logicalText: string, options: PdfTextOptions, tag: "H1" | "H2" | "P" = "P", language = "en-IN") {
   const text = String(logicalText ?? "");
   if (!text) return;
   if (containsUnsupportedRtl(text)) throw Object.assign(new Error("This PDF cannot safely render right-to-left or mixed RTL/complex-script text. Choose a left-to-right template language."), { code: "RTL_PDF_UNSUPPORTED" });
@@ -109,8 +115,11 @@ function addText(doc: any, children: any[], logicalText: string, options: any, t
     const direction = detectDirection(text);
     const x = options.x ?? doc.x;
     const y = options.y ?? doc.y;
-    const drawOptions = { ...options, x: undefined, y: undefined, align: options.align || (direction === "rtl" ? "right" : "left"), bidi: { direction: "auto", paragraphs: "split" } };
-    textBidi(doc, `${text} `, x, y, drawOptions);
+    const textOptions = { ...options };
+    delete textOptions.x;
+    delete textOptions.y;
+    const drawOptions = { ...textOptions, align: options.align || (direction === "rtl" ? "right" : "left"), bidi: { direction: "auto", paragraphs: "split" } };
+    textBidi(doc as unknown as PdfKitDocLike, `${text} `, x, y, drawOptions as unknown as Parameters<typeof textBidi>[4]);
   } else {
     const runs = splitFontRuns(text);
     runs.forEach((run, index) => {
@@ -124,64 +133,71 @@ function addText(doc: any, children: any[], logicalText: string, options: any, t
   children.push(doc.struct(tag, { actual: text, lang: language }, [content]));
 }
 
-function drawArtifact(doc: any, draw: () => void, type: "Layout" | "Pagination" = "Layout") {
+function drawArtifact(doc: PDFKit.PDFDocument, draw: () => void, type: "Layout" | "Pagination" = "Layout") {
   doc.markContent("Artifact", { type });
   draw();
   doc.endMarkedContent();
 }
 
-function addFigure(doc: any, children: any[], alt: string, bbox: number[], draw: () => void) {
+function addFigure(doc: PDFKit.PDFDocument, children: PDFKit.PDFStructureElement[], alt: string, draw: () => void) {
   const content = doc.markStructureContent("Figure");
   draw();
   doc.endMarkedContent();
-  children.push(doc.struct("Figure", { alt, bbox }, [content]));
+  children.push(doc.struct("Figure", { alt }, [content]));
 }
 
-function measureText(doc: any, value: string, width: number, size: number) {
+function measureText(doc: PDFKit.PDFDocument, value: string, width: number, size: number) {
   if (containsRtl(value)) {
     const visual = renderBidi(value);
-    return doc.heightOfString(visual, { width, font: "RTL", fontSize: size, features: [] });
+    doc.font("RTL");
+    doc.fontSize(size);
+    return doc.heightOfString(visual, { width });
   }
   const runs = splitFontRuns(value);
-  const totalWidth = runs.reduce((sum, run) => sum + doc.widthOfString(run.text, { font: run.font, fontSize: size }), 0);
+  const totalWidth = runs.reduce((sum, run) => {
+    doc.font(run.font).fontSize(size);
+    return sum + doc.widthOfString(run.text);
+  }, 0);
   const lineHeight = doc.currentLineHeight(true);
   return Math.max(lineHeight, Math.ceil(totalWidth / Math.max(1, width)) * lineHeight);
 }
 
-function addTableCell(doc: any, children: any[], text: string, x: number, y: number, width: number, size: number, header: boolean, language: string) {
+function addTableCell(doc: PDFKit.PDFDocument, children: PDFKit.PDFStructureElement[], text: string, x: number, y: number, width: number, size: number, header: boolean, language: string) {
   if (containsUnsupportedRtl(text)) throw Object.assign(new Error("Unsupported RTL script in report-card table cell."), { code: "RTL_PDF_UNSUPPORTED" });
   if (UNSUPPORTED_FONT_SCRIPT.test(text)) throw Object.assign(new Error("A licensed font pack is not bundled for one or more scripts in this report card."), { code: "PDF_FONT_SCRIPT_UNSUPPORTED" });
   const tag = header ? "TH" : "TD";
   const content = doc.markStructureContent(tag);
-  const cellOptions = { x: x + 8, y: y + 5, width: width - 16, fontSize: size, lineGap: 1, align: "left", fillColor: header ? "#FFFFFF" : "#111827" };
+  const cellOptions = { x: x + 8, y: y + 5, width: width - 16, fontSize: size, lineGap: 1, align: "left" as const, fillColor: header ? "#FFFFFF" : "#111827" };
   doc.fillColor(cellOptions.fillColor);
   if (containsRtl(text)) {
     doc.font("RTL").fontSize(size);
     const direction = detectDirection(text);
-    textBidi(doc, `${text} `, cellOptions.x, cellOptions.y, { ...cellOptions, align: direction === "rtl" ? "right" : "left", bidi: { direction: "auto", paragraphs: "split" } });
+    textBidi(doc as unknown as PdfKitDocLike, `${text} `, cellOptions.x, cellOptions.y, { ...cellOptions, align: direction === "rtl" ? "right" : "left", bidi: { direction: "auto", paragraphs: "split" } } as unknown as Parameters<typeof textBidi>[4]);
   } else {
     const runs = splitFontRuns(text);
     runs.forEach((run, index) => {
       doc.font(run.font).fontSize(size);
-      const runOptions = { ...cellOptions, continued: index < runs.length - 1 };
-      if (index > 0) { delete runOptions.x; delete runOptions.y; }
-      doc.text(run.text + (index === runs.length - 1 ? " " : ""), runOptions);
+      const { x: cellX, y: cellY, ...continuationOptions } = cellOptions;
+      const runOptions = { ...continuationOptions, continued: index < runs.length - 1 } as unknown as PDFKit.Mixins.TextOptions;
+      const renderedText = run.text + (index === runs.length - 1 ? " " : "");
+      if (index > 0) doc.text(renderedText, runOptions);
+      else doc.text(renderedText, cellX, cellY, runOptions);
     });
   }
   doc.endMarkedContent();
   children.push(doc.struct(tag, { actual: text, lang: language }, [content]));
 }
 
-function addSubjectTable(doc: any, children: any[], subjects: ReportCardPdfInput["subjects"], options: { x: number; width: number; size: number; language: string; brand: string; compact: boolean }) {
+function addSubjectTable(doc: PDFKit.PDFDocument, children: PDFKit.PDFStructureElement[], subjects: ReportCardPdfInput["subjects"], options: { x: number; width: number; size: number; language: string; brand: string; compact: boolean }) {
   const leftWidth = Math.round(options.width * 0.58);
   const rightWidth = options.width - leftWidth;
-  const rows: any[] = [];
+  const rows: PDFKit.PDFStructureElement[] = [];
   const headerY = doc.y;
   const headerHeight = options.compact ? 25 : 30;
   drawArtifact(doc, () => {
     doc.save().rect(options.x, headerY, options.width, headerHeight).fill(options.brand).restore();
   });
-  const headerChildren: any[] = [];
+  const headerChildren: PDFKit.PDFStructureElement[] = [];
   addTableCell(doc, headerChildren, "Subject", options.x, headerY, leftWidth, options.size, true, options.language);
   addTableCell(doc, headerChildren, "Assessment", options.x + leftWidth, headerY, rightWidth, options.size, true, options.language);
   rows.push(doc.struct("TR", {}, headerChildren));
@@ -195,7 +211,7 @@ function addSubjectTable(doc: any, children: any[], subjects: ReportCardPdfInput
     ) + (options.compact ? 10 : 14);
     if (doc.y + rowHeight > 735) doc.addPage();
     const y = doc.y;
-    const cells: any[] = [];
+    const cells: PDFKit.PDFStructureElement[] = [];
     drawArtifact(doc, () => {
       if (rows.length % 2 === 0) doc.save().rect(options.x, y, options.width, rowHeight).fill("#F5F7FA").restore();
       doc.save().moveTo(options.x, y + rowHeight).lineTo(options.x + options.width, y + rowHeight).lineWidth(0.5).stroke("#D7DEE8").restore();
@@ -219,12 +235,12 @@ export async function buildReportCardPdf(input: ReportCardPdfInput): Promise<Buf
   const baseSize = largePrint ? 11 : compact ? 8 : 9;
   const titleSize = largePrint ? 20 : compact ? 16 : 18;
   const verticalGap = compact ? 6 : largePrint ? 13 : 9;
-  const doc: any = new (PDFDocument as any)({
+  const PDFDocumentConstructor = PDFDocument as unknown as new (options: PDFKit.PDFDocumentOptions) => PDFKit.PDFDocument;
+  const doc: PDFKit.PDFDocument = new PDFDocumentConstructor({
     size: "A4",
     margins: { top: margin, bottom: 52, left: margin, right: margin },
     bufferPages: true,
     tagged: true,
-    subset: "PDF/UA",
     pdfVersion: "1.7",
     lang: language,
     displayTitle: true,
@@ -249,14 +265,13 @@ export async function buildReportCardPdf(input: ReportCardPdfInput): Promise<Buf
   doc.registerFont("RTL", rtlFontPath);
 
   const chunks: Buffer[] = [];
-  const children: any[] = [];
-  const sectionChildren: any[] = [];
+  const sectionChildren: PDFKit.PDFStructureElement[] = [];
   doc.on("data", (chunk: Buffer) => chunks.push(chunk));
 
   try {
     if (input.schoolLogo) {
       try {
-        addFigure(doc, sectionChildren, "School logo", [margin, margin, margin + 90, margin + 54], () => doc.image(input.schoolLogo!, margin, margin, { fit: [90, 54] }));
+        addFigure(doc, sectionChildren, "School logo", () => doc.image(input.schoolLogo!, margin, margin, { fit: [90, 54] }));
       } catch { /* A missing/invalid logo is omitted rather than breaking report generation. */ }
     }
 
@@ -265,7 +280,7 @@ export async function buildReportCardPdf(input: ReportCardPdfInput): Promise<Buf
     const qr = await QRCode.toBuffer(verificationUrl, { type: "png", width: 120, margin: 1 });
     const qrX = 485, qrY = 42, qrSize = 72;
     drawArtifact(doc, () => doc.save().roundedRect(qrX - 5, qrY - 5, qrSize + 10, qrSize + 10, 5).fill("#FFFFFF").restore());
-    addFigure(doc, sectionChildren, `QR code for verifying report card ${verificationCode}`, [qrX, qrY, qrX + qrSize, qrY + qrSize], () => doc.image(qr, qrX, qrY, { width: qrSize, height: qrSize }));
+    addFigure(doc, sectionChildren, `QR code for verifying report card ${verificationCode}`, () => doc.image(qr, qrX, qrY, { width: qrSize, height: qrSize }));
 
     const titleX = input.schoolLogo ? 150 : margin;
     addText(doc, sectionChildren, input.schoolName, { x: titleX, y: 50, width: 310, fontSize: titleSize, fillColor: brand, lineGap: 2 }, "H1", language);

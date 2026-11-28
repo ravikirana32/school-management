@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import express from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import request from "supertest";
 
 const mocks = vi.hoisted(() => ({
@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   tenant: vi.fn(), executeRaw: vi.fn(), auditCreate: vi.fn()
 }));
 vi.mock("../../lib/prisma.js", () => ({ prisma: { $transaction: vi.fn(), schoolMembership: {}, auditLog: {} } }));
-vi.mock("../auth/auth.middleware.js", () => ({ authenticate: (req: any, _res: any, next: any) => { req.auth = { userId: "user-alpha" }; next(); } }));
+vi.mock("../auth/auth.middleware.js", () => ({ authenticate: (req: Request, _res: Response, next: NextFunction) => { Object.assign(req, { auth: { userId: "user-alpha" } }); next(); } }));
 vi.mock("../auth/tenant-context.js", () => ({ withTenantContext: mocks.tenant }));
 vi.mock("./school-config.authorization.js", () => ({ hasActiveSchoolMembership: mocks.membership }));
 vi.mock("../auth/school-permissions.js", () => ({ hasSchoolPermission: mocks.permission }));
@@ -23,7 +23,7 @@ describe("school-config protected route authorization integration foundation", (
     mocks.permission.mockResolvedValue(true);
     mocks.queryRaw.mockResolvedValue([]);
     mocks.executeRaw.mockResolvedValue(1);
-    mocks.tenant.mockImplementation((_prisma: any, _scope: any, work: (tx: any) => any) => work({ $queryRaw: mocks.queryRaw, $executeRaw: mocks.executeRaw, auditLog: { create: mocks.auditCreate } }));
+    mocks.tenant.mockImplementation((_prisma: unknown, _scope: unknown, work: (tx: { $queryRaw: typeof mocks.queryRaw; $executeRaw: typeof mocks.executeRaw; auditLog: { create: typeof mocks.auditCreate } }) => unknown) => work({ $queryRaw: mocks.queryRaw, $executeRaw: mocks.executeRaw, auditLog: { create: mocks.auditCreate } }));
   });
 
   const url = "/school-config/org-alpha/school-alpha/campus-registry";

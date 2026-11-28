@@ -20,8 +20,8 @@ export function assertScope(context: AuthorizationContext, requested: { organiza
   if (requested.organizationId && requested.organizationId !== context.organizationId) {
     throw new Error("Organization scope mismatch");
   }
+  if (requested.schoolId && !context.schoolId) throw new Error("School scope is required");
   if (requested.schoolId && requested.schoolId !== context.schoolId) {
     throw new Error("School scope mismatch");
   }
-  if (requested.schoolId && !context.schoolId) throw new Error("School scope is required");
 }

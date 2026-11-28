@@ -1,3 +1,4 @@
+import type { NextFunction, Request, Response } from "express";
 import { Router } from "express";
 import { registerSchema, loginSchema, refreshSchema } from "./auth.schemas.js";
 import { hashPassword, verifyPassword, createOpaqueToken, hashOpaqueToken } from "./security.js";
@@ -10,10 +11,12 @@ import { requirePlatformAdmin } from "../platform/platform.middleware.js";
 import { decryptMfaSecret, encryptMfaSecret, hashRecoveryCode, newRecoveryCode, newTotpSecret, validTotpStep } from "./mfa.js";
 import { isMfaEnabled } from "./mfa-policy.js";
 
+type RouteParams = { [key: string]: string; sessionId: string };
+type RouteRequest = Request<RouteParams>;
 export const authRouter = Router();
 
-function asyncRoute(fn: (req: any, res: any) => Promise<unknown>) {
-  return (req: any, res: any, next: any) => Promise.resolve(fn(req, res)).catch(next);
+function asyncRoute(fn: (req: RouteRequest, res: Response) => Promise<unknown>) {
+  return (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req as RouteRequest, res)).catch(next);
 }
 
 authRouter.get("/security/abuse-summary", authenticate, requirePlatformAdmin, asyncRoute(async (req, res) => {
@@ -39,17 +42,17 @@ authRouter.post("/login", loginRateLimit, loginProgressiveProtection, asyncRoute
   const user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
   if (!user || !user.isActive || !(await verifyPassword(user.passwordHash, parsed.data.password))) {
     await recordAuthAbuseEvent("login_failed");
-    await recordLoginFailure(parsed.data.email, req.ip);
+    await recordLoginFailure(parsed.data.email, req.ip ?? "unknown");
     return res.status(401).json({ error: "Invalid credentials" });
   }
-  await clearLoginFailure(parsed.data.email, req.ip);
+  await clearLoginFailure(parsed.data.email, req.ip ?? "unknown");
   await recordAuthAbuseEvent("login_succeeded");
   const refreshToken = createOpaqueToken();
   const session = await prisma.userSession.create({
     data: {
       userId: user.id, refreshTokenHash: hashOpaqueToken(refreshToken), tokenFamilyId: createOpaqueToken(),
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-      userAgent: req.get("user-agent"), ipAddress: req.ip
+      userAgent: req.get("user-agent") ?? null, ipAddress: req.ip ?? null
     }
   });
   const accessToken = await issueAccessToken({ sub: user.id, sessionId: session.id });
@@ -76,7 +79,7 @@ authRouter.post("/refresh", refreshRateLimit, asyncRoute(async (req, res) => {
         await tx.auditLog.create({ data: {
           actorUserId: session.userId, action: "auth.refresh_token.reuse_detected",
           resourceType: "UserSession", resourceId: session.id, outcome: "DENIED",
-          ipAddress: req.ip, userAgent: req.get("user-agent"),
+          ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null,
           metadata: { tokenFamilyId: session.tokenFamilyId }
         }});
       });
@@ -99,13 +102,13 @@ authRouter.post("/refresh", refreshRateLimit, asyncRoute(async (req, res) => {
       data: {
         userId: session.userId, refreshTokenHash: hashOpaqueToken(nextToken), tokenFamilyId: familyId,
         expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-        userAgent: req.get("user-agent"), ipAddress: req.ip
+        userAgent: req.get("user-agent") ?? null, ipAddress: req.ip ?? null
       }
     });
     await tx.userSession.update({ where: { id: session.id }, data: { replacedBySessionId: created.id } });
     await tx.auditLog.create({ data: {
       actorUserId: session.userId, action: "auth.session.rotated", resourceType: "UserSession",
-      resourceId: created.id, outcome: "SUCCESS", ipAddress: req.ip, userAgent: req.get("user-agent"),
+      resourceId: created.id, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null,
       metadata: { previousSessionId: session.id, tokenFamilyId: familyId }
     }});
     return created;
@@ -122,7 +125,7 @@ authRouter.post("/refresh", refreshRateLimit, asyncRoute(async (req, res) => {
       await tx.auditLog.create({ data: {
         actorUserId: session.userId, action: "auth.refresh_token.concurrent_reuse_detected",
         resourceType: "UserSession", resourceId: session.id, outcome: "DENIED",
-        ipAddress: req.ip, userAgent: req.get("user-agent"), metadata: { tokenFamilyId: familyId }
+        ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null, metadata: { tokenFamilyId: familyId }
       }});
     });
     return res.status(401).json({ error: "Invalid refresh token" });
@@ -162,7 +165,7 @@ authRouter.delete("/sessions/:sessionId", authenticate, asyncRoute(async (req, r
   });
   if (result.count) await prisma.auditLog.create({ data: {
     actorUserId: req.auth!.userId, action: "auth.session.revoked", resourceType: "UserSession",
-    resourceId: sessionId, outcome: "SUCCESS", ipAddress: req.ip, userAgent: req.get("user-agent"),
+    resourceId: sessionId, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null,
     metadata: { initiatedFromSessionId: req.auth!.sessionId }
   }});
   return res.status(204).send();
@@ -176,7 +179,7 @@ authRouter.post("/sessions/revoke-others", authenticate, asyncRoute(async (req, 
   });
   await prisma.auditLog.create({ data: {
     actorUserId: req.auth!.userId, action: "auth.sessions.revoke_others", resourceType: "UserSession",
-    resourceId: req.auth!.sessionId, outcome: "SUCCESS", ipAddress: req.ip, userAgent: req.get("user-agent"),
+    resourceId: req.auth!.sessionId, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null,
     metadata: { revokedCount: result.count }
   }});
   return res.json({ revokedCount: result.count });
@@ -243,7 +246,7 @@ authRouter.post("/mfa/totp/enroll", authenticate, mfaEnrollRateLimit, asyncRoute
   const pendingFactor = priorPending
     ? await prisma.mfaFactor.update({ where: { id: priorPending.id }, data: { secretCipher, createdAt: new Date() } })
     : await prisma.mfaFactor.create({ data: { userId: req.auth!.userId, factorType: "TOTP", secretCipher } });
-  await prisma.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.enrollment_started", resourceType: "MfaFactor", resourceId: pendingFactor.id, outcome: "SUCCESS", ipAddress: req.ip, userAgent: req.get("user-agent") } });
+  await prisma.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.enrollment_started", resourceType: "MfaFactor", resourceId: pendingFactor.id, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null } });
   const user = await prisma.user.findUnique({ where: { id: req.auth!.userId }, select: { email: true } });
   const issuer = encodeURIComponent(process.env.MFA_TOTP_ISSUER || "School Management SaaS");
   const label = encodeURIComponent(`${issuer}:${user?.email || req.auth!.userId}`);
@@ -276,7 +279,7 @@ authRouter.post("/mfa/verify", authenticate, mfaChallengeRateLimit, asyncRoute(a
   }
   if (!valid) {
     await recordAuthAbuseEvent("mfa_failed");
-    await prisma.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.challenge_failed", resourceType: "MfaFactor", resourceId: factor.id, outcome: "DENIED", ipAddress: req.ip, userAgent: req.get("user-agent") } });
+    await prisma.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.challenge_failed", resourceType: "MfaFactor", resourceId: factor.id, outcome: "DENIED", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null } });
     return res.status(401).json({ error: "Invalid verification code" });
   }
   const now = new Date();
@@ -294,7 +297,7 @@ authRouter.post("/mfa/verify", authenticate, mfaChallengeRateLimit, asyncRoute(a
       if (codeClaimed.count !== 1) return false;
     }
     await tx.userSession.update({ where: { id: req.auth!.sessionId }, data: { mfaVerifiedAt: now } });
-    await tx.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.challenge_succeeded", resourceType: "UserSession", resourceId: req.auth!.sessionId, outcome: "SUCCESS", ipAddress: req.ip, userAgent: req.get("user-agent") } });
+    await tx.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.challenge_succeeded", resourceType: "UserSession", resourceId: req.auth!.sessionId, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null } });
     return true;
   });
   if (!verificationCommitted) {
@@ -325,7 +328,7 @@ authRouter.delete("/mfa/totp", authenticate, mfaChallengeRateLimit, asyncRoute(a
     if (claimed.count !== 1) return false;
     await tx.mfaRecoveryCode.deleteMany({ where: { userId: req.auth!.userId } });
     await tx.userSession.updateMany({ where: { userId: req.auth!.userId, status: "ACTIVE" }, data: { mfaVerifiedAt: null } });
-    await tx.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.factor_disabled", resourceType: "MfaFactor", resourceId: factor.id, outcome: "SUCCESS", ipAddress: req.ip, userAgent: req.get("user-agent") } });
+    await tx.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.factor_disabled", resourceType: "MfaFactor", resourceId: factor.id, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null } });
     return true;
   });
   if (!disabled) return res.status(401).json({ error: "Valid authenticator code required" });

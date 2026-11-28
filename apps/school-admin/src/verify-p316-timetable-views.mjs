@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import { URL } from 'node:url';
+import process from 'node:process';
+import console from 'node:console';
 const src=fs.readFileSync(new URL('./TimetableWorkspace.tsx',import.meta.url),'utf8');
 const checks=[
  ['view-mode selector',src.includes('value={viewMode}') && src.includes('value="class"') && src.includes('value="teacher"')],

@@ -5,7 +5,10 @@ export const ADMISSION_DOCUMENT_UPLOAD_EXPIRY_SECONDS = 300;
 export const ADMISSION_DOCUMENT_DOWNLOAD_EXPIRY_SECONDS = 60;
 
 export function normalizeAdmissionDocumentDisplayName(value: string): string {
-  return value.trim().replace(/[\\/\\\\\u0000-\u001f\u007f]/g, "-").replace(/\s+/g, " ").slice(0, 150);
+  return value.trim().split("").map(character => {
+    const code = character.charCodeAt(0);
+    return character === "/" || character === "\\" || code <= 0x1f || code === 0x7f ? "-" : character;
+  }).join("").replace(/\s+/g, " ").slice(0, 150);
 }
 
 export function admissionDocumentUploadPolicy() {

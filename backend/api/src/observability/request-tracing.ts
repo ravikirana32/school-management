@@ -9,11 +9,9 @@ export type RequestTraceContext = {
   sampled: boolean;
 };
 
-declare global {
-  namespace Express {
-    interface Request {
-      traceContext?: RequestTraceContext;
-    }
+declare module "express" {
+  interface Request {
+    traceContext?: RequestTraceContext;
   }
 }
 

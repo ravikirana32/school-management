@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
+import type { Request } from "express";
 import request from "supertest";
 
 const mocks = vi.hoisted(() => ({ userFind: vi.fn(), factorFind: vi.fn() }));
@@ -13,7 +14,7 @@ const originalMfaEnabled = process.env.MFA_ENABLED;
 
 function app() {
   const server = express();
-  server.use((req, _res, next) => {
+  server.use((req: Request, _res, next) => {
     req.auth = { userId: "admin-1", sessionId: "session-1", isPlatformAdmin: true, mfaVerifiedAt: null };
     next();
   });

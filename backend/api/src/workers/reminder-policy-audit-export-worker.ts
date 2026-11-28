@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { prisma } from "../lib/prisma.js";
 import { withPlatformContext, withTenantContext } from "../modules/auth/tenant-context.js";
 import { createWorkerShutdown } from "./graceful-shutdown.js";
@@ -16,20 +17,30 @@ let cycleCount = 0;
 let completedJobs = 0;
 let failedJobs = 0;
 let lastCycleDurationMs: number | null = null;
+type ExportJob = Awaited<ReturnType<typeof prisma.teacherTaskReminderPolicyExportJob.findMany>>[number];
+type AuditRecord = Awaited<ReturnType<typeof prisma.teacherTaskReminderPolicyAudit.findMany>>[number];
+const exportFilterSchema = z.object({
+  action: z.string().optional(),
+  actor: z.string().optional(),
+  after: z.string().optional(),
+  before: z.string().optional(),
+}).passthrough();
 async function heartbeat(status: "HEALTHY" | "DEGRADED" | "STARTING", errorCode?: string) {
   const now = new Date();
   await prisma.$executeRawUnsafe(`INSERT INTO "BackgroundWorkerHeartbeat" ("workerName","status","lastHeartbeatAt","lastSuccessAt","lastErrorAt","lastErrorCode","consecutiveFailures","updatedAt") VALUES ($1,$2,$3,CASE WHEN $2='HEALTHY' THEN $3 ELSE NULL END,CASE WHEN $2='DEGRADED' THEN $3 ELSE NULL END,$4,CASE WHEN $2='DEGRADED' THEN 1 ELSE 0 END,$3) ON CONFLICT ("workerName") DO UPDATE SET "status"=EXCLUDED."status","lastHeartbeatAt"=EXCLUDED."lastHeartbeatAt","lastSuccessAt"=CASE WHEN EXCLUDED."status"='HEALTHY' THEN EXCLUDED."lastHeartbeatAt" ELSE "BackgroundWorkerHeartbeat"."lastSuccessAt" END,"lastErrorAt"=CASE WHEN EXCLUDED."status"='DEGRADED' THEN EXCLUDED."lastHeartbeatAt" ELSE "BackgroundWorkerHeartbeat"."lastErrorAt" END,"lastErrorCode"=COALESCE(EXCLUDED."lastErrorCode","BackgroundWorkerHeartbeat"."lastErrorCode"),"consecutiveFailures"=CASE WHEN EXCLUDED."status"='HEALTHY' THEN 0 ELSE "BackgroundWorkerHeartbeat"."consecutiveFailures"+1 END,"updatedAt"=EXCLUDED."updatedAt"`, WORKER, status, now, errorCode || null);
 }
-function csv(rows: any[]) {
+function csv(rows: AuditRecord[]) {
   const escape = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   return ["createdAt,actorUserId,action,previousValues,newValues", ...rows.map(r => [r.createdAt.toISOString(), r.actorUserId, r.action, JSON.stringify(r.previousValues), JSON.stringify(r.newValues)].map(escape).join(","))].join("\n");
 }
-async function processJob(job: any) {
+async function processJob(job: ExportJob) {
   const claimed = await withPlatformContext(prisma, tx => tx.teacherTaskReminderPolicyExportJob.updateMany({ where: { id: job.id, status: "QUEUED" }, data: { status: "PROCESSING", startedAt: new Date(), attemptCount: { increment: 1 } } }));
   if (!claimed.count) return false;
   lastServedSchoolKey = `${job.organizationId}:${job.schoolId}`;
   try {
-    const f = job.filters as any;
+    const parsedFilters = exportFilterSchema.safeParse(job.filters);
+    if (!parsedFilters.success) throw new Error("Export job filters are invalid");
+    const f = parsedFilters.data;
     const audits = await withTenantContext(prisma, { organizationId: job.organizationId, schoolId: job.schoolId, userId: "REMINDER_AUDIT_EXPORT_WORKER" }, tx => tx.teacherTaskReminderPolicyAudit.findMany({
       where: { organizationId: job.organizationId, schoolId: job.schoolId, ...(f.action ? { action: f.action } : {}), ...(f.actor ? { actorUserId: { contains: f.actor, mode: "insensitive" } } : {}), ...(f.after || f.before ? { createdAt: { ...(f.after ? { gte: new Date(f.after) } : {}), ...(f.before ? { lt: new Date(f.before) } : {}) } } : {}) },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: MAX_ROWS
@@ -54,7 +65,7 @@ async function cycle() {
     }));
     // P438/P439: select distinct-school jobs first, rotating away from the last school served;
     // then fill remaining slots from FIFO so single-school queues still progress.
-    const selected: any[] = []; const selectedSchools = new Set<string>();
+    const selected: ExportJob[] = []; const selectedSchools = new Set<string>();
     for (const candidate of candidates) {
       const schoolKey = `${candidate.organizationId}:${candidate.schoolId}`;
       if (schoolKey !== lastServedSchoolKey && !selectedSchools.has(schoolKey)) {
@@ -84,4 +95,9 @@ async function cycle() {
   finally { running = false; }
 }
 void heartbeat("STARTING").catch(() => undefined).finally(() => void cycle()); const timer = setInterval(() => void cycle(), INTERVAL_MS); const heartbeatTimer = setInterval(() => void heartbeat("HEALTHY").catch(() => undefined), HEARTBEAT_INTERVAL_MS);
-createWorkerShutdown(WORKER, async () => { clearInterval(timer); clearInterval(heartbeatTimer); await prisma.$disconnect(); });
+createWorkerShutdown({
+  clearTimers: () => { clearInterval(timer); clearInterval(heartbeatTimer); },
+  closeWorker: async () => undefined,
+  closeQueues: async () => undefined,
+  disconnectDatabase: () => prisma.$disconnect(),
+});

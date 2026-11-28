@@ -1,5 +1,7 @@
 import { withPlatformContext } from "../auth/tenant-context.js";
 import { Router } from "express";
+import type { NextFunction, Request, Response } from "express";
+import type { Prisma } from "@prisma/client";
 import { resolveTxt } from "node:dns/promises";
 import { domainToASCII } from "node:url";
 import { isIP } from "node:net";
@@ -7,6 +9,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { encryptPlatformSecret } from "./platform-secrets.js";
 import { prisma } from "../../lib/prisma.js";
+import { omitProperties } from "../../lib/omit-properties.js";
 import { authenticate } from "../auth/auth.middleware.js";
 import { requirePlatformAdmin } from "./platform.middleware.js";
 import { isMfaEnabled } from "../auth/mfa-policy.js";
@@ -14,11 +17,14 @@ import {
   createOrganizationSchema, updateTenantStatusSchema, createSchoolSchema, supportGrantSchema
 } from "./platform.schemas.js";
 
+type RouteParams = { [key: string]: string; alertId: string; domainId: string; grantId: string; key: string; organizationId: string };
+type RouteRequest = Request<RouteParams>;
+type SupportGrantStatus = Prisma.SupportAccessGrantGetPayload<object>["status"];
 export const platformRouter = Router();
 platformRouter.use(authenticate, requirePlatformAdmin);
 
-function asyncRoute(fn: (req: any, res: any) => Promise<unknown>) {
-  return (req: any, res: any, next: any) => Promise.resolve(fn(req, res)).catch(next);
+function asyncRoute(fn: (req: RouteRequest, res: Response) => Promise<unknown>) {
+  return (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req as RouteRequest, res)).catch(next);
 }
 
 platformRouter.get("/dashboard", asyncRoute(async (_req, res) => {
@@ -117,7 +123,7 @@ platformRouter.post("/organizations/:organizationId/schools", asyncRoute(async (
 
 platformRouter.get("/support-access-grants", asyncRoute(async (req, res) => {
   const status = typeof req.query.status === "string" ? req.query.status : undefined;
-  const where = status && ["PENDING_APPROVAL","ACTIVE","REJECTED","REVOKED"].includes(status) ? { status: status as any } : {};
+  const where = status && ["PENDING_APPROVAL","ACTIVE","REJECTED","REVOKED"].includes(status) ? { status: status as SupportGrantStatus } : {};
   const grants = await prisma.supportAccessGrant.findMany({ where, orderBy: { createdAt: "desc" }, take: 100 });
   return res.json({ data: grants });
 }));
@@ -136,9 +142,12 @@ platformRouter.post("/support-access-grants", asyncRoute(async (req, res) => {
     prisma.user.findUnique({ where: { id: parsed.data.grantedTo }, select: { id: true, isActive: true, isPlatformAdmin: true } })
   ]);
   if (!organization || !target?.isActive || !target.isPlatformAdmin) return res.status(404).json({ error: "Organization or eligible support operator not found" });
+  const { ticketReference, ...grantDetails } = parsed.data;
   const grant = await prisma.supportAccessGrant.create({
     data: {
-      ...parsed.data, requestedBy: req.auth!.userId, approvedBy: null,
+      ...grantDetails,
+      ...(ticketReference !== undefined ? { ticketReference } : {}),
+      requestedBy: req.auth!.userId, approvedBy: null,
       status: "PENDING_APPROVAL", approvedAt: null
     }
   });
@@ -220,7 +229,7 @@ platformRouter.get("/organizations/:organizationId/domains", asyncRoute(async (r
   const domains = await withPlatformContext(prisma, tx => tx.tenantCustomDomain.findMany({
     where: { organizationId: req.params.organizationId }, orderBy: { createdAt: "desc" }
   }));
-  return res.json({ data: domains.map(({ challengeHash, ...domain }) => domain) });
+  return res.json({ data: domains.map(domain => omitProperties(domain, ["challengeHash"])) });
 }));
 
 platformRouter.post("/organizations/:organizationId/domains", asyncRoute(async (req, res) => {
@@ -234,10 +243,10 @@ platformRouter.post("/organizations/:organizationId/domains", asyncRoute(async (
       data: { organizationId: organization.id, hostname, challengeHash: createHash("sha256").update(challenge).digest("hex"), challengeExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), createdBy: req.auth!.userId }
     }));
     await prisma.auditLog.create({ data: { actorUserId: req.auth!.userId, organizationId: organization.id, action: "platform.domain.created", resourceType: "TenantCustomDomain", resourceId: domain.id, outcome: "SUCCESS", metadata: { hostname } } });
-    const { challengeHash, ...safe } = domain;
+    const safe = omitProperties(domain, ["challengeHash"]);
     return res.status(201).json({ data: safe, dnsChallenge: { type: "TXT", name: `_school-saas-verification.${hostname}`, value: `school-saas-verification=${challenge}` } });
-  } catch (error: any) {
-    if (error?.code === "P2002") return res.status(409).json({ error: "This hostname is already registered" });
+  } catch (error: unknown) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") return res.status(409).json({ error: "This hostname is already registered" });
     throw error;
   }
 }));
@@ -320,10 +329,17 @@ platformRouter.put("/organizations/:organizationId/branding", asyncRoute(async (
   if (!parsed.success) return res.status(400).json({ error: "Invalid tenant branding", details: parsed.error.flatten() });
   const organization = await prisma.organization.findUnique({ where: { id: req.params.organizationId }, select: { id: true } });
   if (!organization) return res.status(404).json({ error: "Organization not found" });
+  const optionalBranding = {
+    ...(parsed.data.logoUrl !== undefined ? { logoUrl: parsed.data.logoUrl } : {}),
+    ...(parsed.data.faviconUrl !== undefined ? { faviconUrl: parsed.data.faviconUrl } : {}),
+    ...(parsed.data.supportEmail !== undefined ? { supportEmail: parsed.data.supportEmail } : {}),
+    ...(parsed.data.supportUrl !== undefined ? { supportUrl: parsed.data.supportUrl } : {}),
+    ...(parsed.data.loginMessage !== undefined ? { loginMessage: parsed.data.loginMessage } : {})
+  };
   const branding = await withPlatformContext(prisma, tx => tx.tenantBranding.upsert({
     where: { organizationId: organization.id },
-    create: { ...parsed.data, organizationId: organization.id, updatedBy: req.auth!.userId },
-    update: { ...parsed.data, updatedBy: req.auth!.userId }
+    create: { brandName: parsed.data.brandName, primaryColor: parsed.data.primaryColor, secondaryColor: parsed.data.secondaryColor, ...optionalBranding, organizationId: organization.id, updatedBy: req.auth!.userId },
+    update: { brandName: parsed.data.brandName, primaryColor: parsed.data.primaryColor, secondaryColor: parsed.data.secondaryColor, ...optionalBranding, updatedBy: req.auth!.userId }
   }));
   await prisma.auditLog.create({ data: { actorUserId: req.auth!.userId, organizationId: organization.id, action: "platform.tenant_branding.updated", resourceType: "TenantBranding", resourceId: branding.id, outcome: "SUCCESS" } });
   return res.json({ data: branding });
@@ -402,7 +418,7 @@ platformRouter.put("/operations-alert-policy", asyncRoute(async (req, res) => {
   }
   const validUsers = recipients.size ? await prisma.user.findMany({ where: { id: { in: [...recipients] }, isPlatformAdmin: true, isActive: true }, select: { id: true } }) : [];
   if (validUsers.length !== recipients.size) return res.status(400).json({ error: "Recipients must be active platform administrators" });
-  const normalized = { enabled: policy.enabled, severities: Object.fromEntries(severityNames.map(severity => { const rule = policy.severities[severity]; return [severity, { recipientUserIds: [...new Set(rule.recipientUserIds.map((id:string)=>id.trim()))], reminderMinutes: rule.reminderMinutes, escalationMinutes: rule.escalationMinutes }]; })) };
+  const normalized: Prisma.InputJsonObject = { enabled: policy.enabled, severities: Object.fromEntries(severityNames.map(severity => { const rule = policy.severities[severity]; return [severity, { recipientUserIds: [...new Set<string>((rule.recipientUserIds as string[]).map((id: string) => id.trim()))], reminderMinutes: Number(rule.reminderMinutes), escalationMinutes: Number(rule.escalationMinutes) }]; })) };
   const saved = await prisma.platformControlSetting.upsert({ where: { key: "operations_alert_policy" }, create: { key: "operations_alert_policy", value: normalized, valueType: "JSON", description: "P448 severity-specific alert routing and SLA policy", updatedBy: req.auth!.userId }, update: { value: normalized, updatedBy: req.auth!.userId, description: "P448 severity-specific alert routing and SLA policy" } });
   await prisma.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "platform.operations_alert_policy.updated", resourceType: "PlatformSetting", resourceId: saved.id, outcome: "SUCCESS", metadata: { enabled: normalized.enabled, recipientCount: recipients.size } } });
   return res.json({ data: { policy: normalized, updatedAt: saved.updatedAt } });
@@ -475,13 +491,14 @@ platformRouter.post("/operations-alerts/:alertId/assign", asyncRoute(async (req,
   const eligible = await prisma.user.findFirst({ where: { id: userId, isPlatformAdmin: true, isActive: true }, select: { id: true } });
   if (!eligible) return res.status(400).json({ error: "Assignment target must be an active platform administrator" });
   const changed = await withPlatformContext(prisma, async tx => {
-    const previous = await tx.$queryRawUnsafe<Array<{assignedToUserId:string|null}>(`SELECT "assignedToUserId" FROM "OperationsAlertOutbox" WHERE "id"=$1 AND "resolvedAt" IS NULL FOR UPDATE`, req.params.alertId);
+    const previous = await tx.$queryRawUnsafe<Array<{assignedToUserId:string|null}>>(`SELECT "assignedToUserId" FROM "OperationsAlertOutbox" WHERE "id"=$1 AND "resolvedAt" IS NULL FOR UPDATE`, req.params.alertId);
     const rows = previous.length ? await tx.$executeRawUnsafe(`UPDATE "OperationsAlertOutbox" SET "assignedToUserId"=$2,"updatedAt"=NOW() WHERE "id"=$1 AND "resolvedAt" IS NULL`, req.params.alertId, userId) : 0;
-    if (rows) {
-      await tx.$executeRawUnsafe(`INSERT INTO "OperationsAlertLifecycleHistory" ("id","alertId","action","actorUserId","comment","previousValue","newValue") VALUES ($1,$2,'ASSIGN',$3,NULL,$4::jsonb,$5::jsonb)`, `oalh_${randomBytes(12).toString("hex")}`, req.params.alertId, req.auth!.userId, JSON.stringify({ assignedToUserId: previous[0].assignedToUserId }), JSON.stringify({ assignedToUserId: userId }));
+    if (rows > 0) {
+      const priorAssignment = previous[0]?.assignedToUserId ?? null;
+      await tx.$executeRawUnsafe(`INSERT INTO "OperationsAlertLifecycleHistory" ("id","alertId","action","actorUserId","comment","previousValue","newValue") VALUES ($1,$2,'ASSIGN',$3,NULL,$4::jsonb,$5::jsonb)`, `oalh_${randomBytes(12).toString("hex")}`, req.params.alertId, req.auth!.userId, JSON.stringify({ assignedToUserId: priorAssignment }), JSON.stringify({ assignedToUserId: userId }));
       await tx.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "platform.operations_alert.assigned", resourceType: "OperationsAlertOutbox", resourceId: req.params.alertId, outcome: "SUCCESS", metadata: { assignedToUserId: userId } } });
     }
-    return rows.length;
+    return rows;
   });
   if (!changed) return res.status(404).json({ error: "Alert not found or already resolved" });
   return res.json({ data: { assignedToUserId: userId } });
@@ -545,7 +562,7 @@ platformRouter.post("/operations-alerts/:alertId/retry", asyncRoute(async (req, 
 
 export const tenantPublicRouter = Router();
 tenantPublicRouter.get("/tenant-context", asyncRoute(async (req, res) => {
-  const rawHost = String(req.get("host") || "").split(":")[0].toLowerCase().replace(/\.$/, "");
+  const rawHost = (String(req.get("host") || "").split(":")[0] ?? "").toLowerCase().replace(/\.$/, "");
   const hostname = normalizeHostname(rawHost);
   if (!hostname) return res.status(404).json({ error: "Tenant domain not found" });
   const resolved = await withPlatformContext(prisma, async tx => {

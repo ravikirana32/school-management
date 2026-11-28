@@ -1,5 +1,10 @@
 import { Router } from "express";
+import type { NextFunction, Request, Response } from "express";
+import type { Prisma } from "@prisma/client";
+import type { CurriculumSubject, GradeLevel } from "@prisma/client";
 import { prisma } from "../../lib/prisma.js";
+import { omitProperties } from "../../lib/omit-properties.js";
+import { withoutUndefined } from "../../lib/without-undefined.js";
 import { authenticate } from "../auth/auth.middleware.js";
 import { withTenantContext } from "../auth/tenant-context.js";
 import { hasSchoolPermission } from "../auth/school-permissions.js";
@@ -14,10 +19,15 @@ import { boardProfileSchema, curriculumSubjectSchema, curriculumVersionSchema, g
 
 export const curriculumRouter = Router();
 curriculumRouter.use(authenticate);
-function asyncRoute(fn: (req: any, res: any) => Promise<unknown>) {
-  return (req: any, res: any, next: any) => Promise.resolve(fn(req, res)).catch(next);
+type RouteParams = { [key: string]: string; boardKey: string; jobId: string; lessonPlanId: string; mappingId: string; notificationId: string; organizationId: string; outcomeId: string; reflectionId: string; schoolId: string; taskId: string; versionId: string };
+type RouteRequest = Request<RouteParams>;
+function asyncRoute(fn: (req: RouteRequest, res: Response) => Promise<unknown>) {
+  return (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req as RouteRequest, res)).catch(next);
 }
-async function scope(req: any, res: any, permission = "academics.read") {
+function hasProperty<K extends string>(value: unknown, key: K): value is Record<K, unknown> {
+  return typeof value === "object" && value !== null && key in value;
+}
+async function scope(req: RouteRequest, res: Response, permission = "academics.read") {
   const organizationId = String(req.params.organizationId || "");
   const schoolId = String(req.params.schoolId || "");
   const userId = req.auth!.userId;
@@ -27,7 +37,7 @@ async function scope(req: any, res: any, permission = "academics.read") {
   if (!await hasSchoolPermission(userId, organizationId, schoolId, permission)) { res.status(403).json({ error: `Missing required permission: ${permission}` }); return null; }
   return { organizationId, schoolId, userId };
 }
-async function admin(s: { organizationId: string; schoolId: string; userId: string }, res: any) {
+async function admin(s: { organizationId: string; schoolId: string; userId: string }, res: Response) {
   if (!await hasSchoolPermission(s.userId, s.organizationId, s.schoolId, "academics.manage")) {
     res.status(403).json({ error: "Missing required permission: academics.manage" }); return false;
   }
@@ -72,16 +82,22 @@ curriculumRouter.put("/:organizationId/:schoolId/board", asyncRoute(async (req, 
   if (!parsed.success) return res.status(400).json({ error: "Invalid board profile", details: parsed.error.flatten() });
   const catalogueEntry = boardCatalogue.find(x => x.key === parsed.data.boardKey);
   const boardName = parsed.data.boardName ?? catalogueEntry?.name ?? "Custom curriculum";
+  const { effectiveFrom, effectiveTo, ...profile } = parsed.data;
   const data = await withTenantContext(prisma, s, tx => tx.schoolBoardProfile.upsert({
     where: { schoolId: s.schoolId },
-    create: {
-      organizationId: s.organizationId, schoolId: s.schoolId, ...parsed.data,
-      boardName, effectiveFrom: asDate(parsed.data.effectiveFrom), effectiveTo: asDate(parsed.data.effectiveTo),
+    create: withoutUndefined({
+      ...profile,
+      configuration: profile.configuration as Prisma.InputJsonValue | undefined,
+      organizationId: s.organizationId, schoolId: s.schoolId, boardName,
+      effectiveFrom: effectiveFrom ? asDate(effectiveFrom) : undefined,
+      effectiveTo: effectiveTo ? asDate(effectiveTo) : undefined,
       createdBy: s.userId
-    },
-    update: {
-      ...parsed.data, boardName, effectiveFrom: asDate(parsed.data.effectiveFrom), effectiveTo: asDate(parsed.data.effectiveTo)
-    }
+    }),
+    update: withoutUndefined({
+      ...profile, configuration: profile.configuration as Prisma.InputJsonValue | undefined, boardName,
+      effectiveFrom: effectiveFrom ? asDate(effectiveFrom) : undefined,
+      effectiveTo: effectiveTo ? asDate(effectiveTo) : undefined
+    })
   }));
   return res.json({ data });
 }));
@@ -101,7 +117,7 @@ curriculumRouter.post("/:organizationId/:schoolId/grades", asyncRoute(async (req
   const parsed = gradeSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid grade level", details: parsed.error.flatten() });
   const data = await withTenantContext(prisma, s, tx => tx.gradeLevel.create({
-    data: { ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId }
+    data: withoutUndefined({ ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId })
   }));
   return res.status(201).json({ data });
 }));
@@ -126,8 +142,13 @@ curriculumRouter.post("/:organizationId/:schoolId/versions", asyncRoute(async (r
       if (!year) return null;
     }
     return tx.curriculumVersion.create({
-      data: { ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId,
-        effectiveFrom: asDate(parsed.data.effectiveFrom), effectiveTo: asDate(parsed.data.effectiveTo), createdBy: s.userId }
+      data: withoutUndefined({
+        ...parsed.data,
+        organizationId: s.organizationId, schoolId: s.schoolId,
+        effectiveFrom: parsed.data.effectiveFrom ? asDate(parsed.data.effectiveFrom) : undefined,
+        effectiveTo: parsed.data.effectiveTo ? asDate(parsed.data.effectiveTo) : undefined,
+        createdBy: s.userId
+      })
     });
   });
   if (!data) return res.status(404).json({ error: "Academic year not found for this school" });
@@ -156,21 +177,23 @@ curriculumRouter.patch("/:organizationId/:schoolId/versions/:versionId/status", 
 
 // P415: CSV bulk outcomes administration. Preview and commit share the same validator.
 const outcomeImportLimit = 500;
-async function validateOutcomeCsv(tx: any, csvText: string, versionId: string, scopeIds: { organizationId: string; schoolId: string }) {
+async function validateOutcomeCsv(tx: Prisma.TransactionClient, csvText: string, versionId: string, scopeIds: { organizationId: string; schoolId: string }) {
   let parsedRows: string[][];
   try { parsedRows = parseCsv(csvText); } catch (error) { return { validRows: [], issues: [{ row: 1, field: "file", message: error instanceof Error ? error.message : "Malformed CSV" }] }; }
   if (!parsedRows.length) return { validRows: [], issues: [{ row: 1, field: "header", message: "CSV is empty" }] };
-  const header = parsedRows[0].map(v => v.trim());
+  const firstRow = parsedRows[0];
+  if (!firstRow) return { validRows: [], issues: [{ row: 1, field: "header", message: "CSV is empty" }] };
+  const header = firstRow.map(v => v.trim());
   const duplicateHeaders = header.filter((value, index) => value && header.indexOf(value) !== index);
   if (duplicateHeaders.length) return { validRows: [], issues: [...new Set(duplicateHeaders)].map(field => ({ row: 1, field, message: `Duplicate CSV column: ${field}` })) };
   const missing = outcomeCsvHeaders.filter(name => !header.includes(name));
   if (missing.length) return { validRows: [], issues: missing.map(field => ({ row: 1, field, message: `Missing required CSV column: ${field}` })) };
   const dataRows = parsedRows.slice(1);
   if (dataRows.length > outcomeImportLimit) return { validRows: [], issues: [{ row: 1, field: "file", message: `Import is limited to ${outcomeImportLimit} rows per file` }] };
-  const gradeCache = new Map<string, any>();
-  const subjectCache = new Map<string, any>();
+  const gradeCache = new Map<string, GradeLevel | null>();
+  const subjectCache = new Map<string, CurriculumSubject | null>();
   const duplicateKeys = new Set<string>();
-  const validRows: any[] = [];
+  const validRows: Array<typeof curriculumOutcomeSchema._output & { _csvRow: number }> = [];
   const issues: Array<{ row: number; field: string; message: string }> = [];
   for (const [index, values] of dataRows.entries()) {
     const rowNumber = index + 2;
@@ -182,13 +205,14 @@ async function validateOutcomeCsv(tx: any, csvText: string, versionId: string, s
     if (!record.title || record.title.length < 3) issues.push({ row: rowNumber, field: "title", message: "Title must contain at least 3 characters" });
     if (!record.provenanceNote || record.provenanceNote.length < 3) issues.push({ row: rowNumber, field: "provenanceNote", message: "Provenance note is required (at least 3 characters)" });
     if (issues.some(issue => issue.row === rowNumber)) continue;
-    const grade = gradeCache.has(gradeCode) ? gradeCache.get(gradeCode) : await tx.gradeLevel.findFirst({ where: { organizationId: scopeIds.organizationId, schoolId: scopeIds.schoolId, code: gradeCode, isActive: true } });
+    if (!gradeCode || !code) continue;
+    const grade = gradeCache.has(gradeCode) ? gradeCache.get(gradeCode) ?? null : await tx.gradeLevel.findFirst({ where: { organizationId: scopeIds.organizationId, schoolId: scopeIds.schoolId, code: gradeCode, isActive: true } });
     gradeCache.set(gradeCode, grade);
     if (!grade) { issues.push({ row: rowNumber, field: "gradeCode", message: `Active grade '${gradeCode}' not found in this school` }); continue; }
     let subjectId: string | undefined;
     if (record.subjectCode) {
       const subjectKey = `${grade.id}:${record.subjectCode}`;
-      const subject = subjectCache.has(subjectKey) ? subjectCache.get(subjectKey) : await tx.curriculumSubject.findFirst({ where: { organizationId: scopeIds.organizationId, schoolId: scopeIds.schoolId, curriculumVersionId: versionId, gradeLevelId: grade.id, code: record.subjectCode } });
+      const subject = subjectCache.has(subjectKey) ? subjectCache.get(subjectKey) ?? null : await tx.curriculumSubject.findFirst({ where: { organizationId: scopeIds.organizationId, schoolId: scopeIds.schoolId, curriculumVersionId: versionId, gradeLevelId: grade.id, code: record.subjectCode } });
       subjectCache.set(subjectKey, subject);
       if (!subject) { issues.push({ row: rowNumber, field: "subjectCode", message: `Subject '${record.subjectCode}' not found for grade '${gradeCode}' and selected curriculum` }); continue; }
       subjectId = subject.id;
@@ -223,18 +247,20 @@ curriculumRouter.get("/:organizationId/:schoolId/versions/:versionId/outcomes/ex
   const s = await scope(req, res); if (!s) return;
   const version = await withTenantContext(prisma, s, tx => tx.curriculumVersion.findFirst({ where: { id: req.params.versionId, organizationId: s.organizationId, schoolId: s.schoolId } }));
   if (!version) return res.status(404).json({ error: "Curriculum version not found" });
-  const reviewStatus = req.query.reviewStatus;
-  if (reviewStatus && !["DRAFT", "IN_REVIEW", "APPROVED", "ARCHIVED"].includes(String(reviewStatus))) return res.status(400).json({ error: "Invalid review status filter" });
+  const rawReviewStatus = req.query.reviewStatus;
+  const parsedReviewStatus = rawReviewStatus ? curriculumOutcomeReviewSchema.shape.reviewStatus.safeParse(String(rawReviewStatus)) : undefined;
+  if (parsedReviewStatus && !parsedReviewStatus.success) return res.status(400).json({ error: "Invalid review status filter" });
+  const reviewStatus = parsedReviewStatus?.success ? parsedReviewStatus.data : undefined;
   const gradeCode = typeof req.query.gradeCode === "string" ? req.query.gradeCode : undefined;
   const rows = await withTenantContext(prisma, s, async tx => {
     const grades = gradeCode ? await tx.gradeLevel.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, code: gradeCode } }) : [];
     if (gradeCode && !grades.length) return null;
-    const outcomes = await tx.curriculumOutcome.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, ...(reviewStatus ? { reviewStatus: String(reviewStatus) as any } : {}), ...(gradeCode ? { gradeLevelId: grades[0].id } : {}) }, orderBy: [{ gradeLevelId: "asc" }, { code: "asc" }] });
+    const outcomes = await tx.curriculumOutcome.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, ...(reviewStatus ? { reviewStatus } : {}), ...(gradeCode ? { gradeLevelId: grades[0]!.id } : {}) }, orderBy: [{ gradeLevelId: "asc" }, { code: "asc" }] });
     const allGrades = gradeCode ? grades : await tx.gradeLevel.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId } });
-    const gradeById = new Map(allGrades.map((g: any) => [g.id, g.code]));
+    const gradeById = new Map(allGrades.map(g => [g.id, g.code]));
     const subjects = await tx.curriculumSubject.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id } });
-    const subjectById = new Map(subjects.map((subject: any) => [subject.id, subject.code]));
-    return outcomes.map((o: any) => ({ gradeCode: gradeById.get(o.gradeLevelId) ?? "", subjectCode: o.curriculumSubjectId ? subjectById.get(o.curriculumSubjectId) ?? "" : "", code: o.code, title: o.title, description: o.description ?? "", competencyDomain: o.competencyDomain ?? "", sourceReference: o.sourceReference ?? "", sourceEdition: o.sourceEdition ?? "", sourceUrl: o.sourceUrl ?? "", provenanceNote: o.provenanceNote }));
+    const subjectById = new Map(subjects.map(subject => [subject.id, subject.code]));
+    return outcomes.map(o => ({ gradeCode: gradeById.get(o.gradeLevelId) ?? "", subjectCode: o.curriculumSubjectId ? subjectById.get(o.curriculumSubjectId) ?? "" : "", code: o.code, title: o.title, description: o.description ?? "", competencyDomain: o.competencyDomain ?? "", sourceReference: o.sourceReference ?? "", sourceEdition: o.sourceEdition ?? "", sourceUrl: o.sourceUrl ?? "", provenanceNote: o.provenanceNote }));
   });
   if (rows === null) return res.status(404).json({ error: "Grade code not found in this school" });
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -252,7 +278,7 @@ curriculumRouter.post("/:organizationId/:schoolId/versions/:versionId/outcomes/i
   if (!version) return res.status(404).json({ error: "Curriculum version not found" });
   const result = await withTenantContext(prisma, s, tx => validateOutcomeCsv(tx, csvText, version.id, s));
   let totalRows = 0; try { totalRows = Math.max(0, parseCsv(csvText).length - 1); } catch { totalRows = 0; }
-  return res.json({ data: { validCount: result.validRows.length, invalidCount: result.issues.length, totalRows, validRows: result.validRows.map(({ _csvRow, ...row }: any) => ({ row: _csvRow, ...row })), issues: result.issues } });
+  return res.json({ data: { validCount: result.validRows.length, invalidCount: result.issues.length, totalRows, validRows: result.validRows.map(row => ({ row: row._csvRow, ...omitProperties(row, ["_csvRow"]) })), issues: result.issues } });
 }));
 
 curriculumRouter.post("/:organizationId/:schoolId/versions/:versionId/outcomes/import", asyncRoute(async (req, res) => {
@@ -268,31 +294,33 @@ curriculumRouter.post("/:organizationId/:schoolId/versions/:versionId/outcomes/i
   const created = await withTenantContext(prisma, s, async tx => {
     const finalCheck = await validateOutcomeCsv(tx, csvText, version.id, s);
     if (finalCheck.issues.length) return { conflict: finalCheck.issues };
-    const data = finalCheck.validRows.map(({ _csvRow, ...row }: any) => ({ ...row, organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, createdBy: s.userId }));
+    const data = finalCheck.validRows.map(row => withoutUndefined({ ...omitProperties(row, ["_csvRow"]), organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, createdBy: s.userId }));
     const outcome = await tx.curriculumOutcome.createMany({ data });
     return { count: outcome.count };
   });
-  if ((created as any).conflict) return res.status(409).json({ error: "Outcome data changed since preview; run preview again", data: { issues: (created as any).conflict } });
-  return res.status(201).json({ data: { createdCount: (created as any).count, reviewStatus: "DRAFT", message: "Imported outcomes remain in DRAFT and are not automatically approved." } });
+  if ("conflict" in created) return res.status(409).json({ error: "Outcome data changed since preview; run preview again", data: { issues: created.conflict } });
+  return res.status(201).json({ data: { createdCount: created.count, reviewStatus: "DRAFT", message: "Imported outcomes remain in DRAFT and are not automatically approved." } });
 }));
 
 // P417: version-scoped outcome-to-assessment coverage dashboard data.
 curriculumRouter.get("/:organizationId/:schoolId/versions/:versionId/outcome-assessment-coverage", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s) return;
-  const reviewStatus = req.query.reviewStatus;
-  if (reviewStatus && !["DRAFT", "IN_REVIEW", "APPROVED", "ARCHIVED"].includes(String(reviewStatus))) return res.status(400).json({ error: "Invalid review status filter" });
+  const rawReviewStatus = req.query.reviewStatus;
+  const parsedReviewStatus = rawReviewStatus ? curriculumOutcomeReviewSchema.shape.reviewStatus.safeParse(String(rawReviewStatus)) : undefined;
+  if (parsedReviewStatus && !parsedReviewStatus.success) return res.status(400).json({ error: "Invalid review status filter" });
+  const reviewStatus = parsedReviewStatus?.success ? parsedReviewStatus.data : undefined;
   const gradeLevelId = typeof req.query.gradeLevelId === "string" ? req.query.gradeLevelId : undefined;
   const curriculumSubjectId = typeof req.query.curriculumSubjectId === "string" ? req.query.curriculumSubjectId : undefined;
   const data = await withTenantContext(prisma, s, async tx => {
     const version = await tx.curriculumVersion.findFirst({ where: { id: req.params.versionId, organizationId: s.organizationId, schoolId: s.schoolId } });
     if (!version) return null;
-    const outcomes = await tx.curriculumOutcome.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, ...(reviewStatus ? { reviewStatus: String(reviewStatus) as any } : {}), ...(gradeLevelId ? { gradeLevelId } : {}), ...(curriculumSubjectId ? { curriculumSubjectId } : {}) }, orderBy: [{ gradeLevelId: "asc" }, { code: "asc" }] });
-    const mappings = outcomes.length ? await tx.curriculumOutcomeAssessmentMapping.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, outcomeId: { in: outcomes.map((o: any) => o.id) } } }) : [];
-    const gradeIdsForExams = [...new Set(outcomes.map((o: any) => o.gradeLevelId))] as string[];
+    const outcomes = await tx.curriculumOutcome.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, ...(reviewStatus ? { reviewStatus } : {}), ...(gradeLevelId ? { gradeLevelId } : {}), ...(curriculumSubjectId ? { curriculumSubjectId } : {}) }, orderBy: [{ gradeLevelId: "asc" }, { code: "asc" }] });
+    const mappings = outcomes.length ? await tx.curriculumOutcomeAssessmentMapping.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, outcomeId: { in: outcomes.map(o => o.id) } } }) : [];
+    const gradeIdsForExams = [...new Set(outcomes.map(o => o.gradeLevelId))];
     const exams = gradeIdsForExams.length ? await tx.schoolAssessmentExam.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, gradeLevelId: { in: gradeIdsForExams }, ...(version.academicYearId ? { academicYearId: version.academicYearId } : {}) }, select: { id: true, gradeLevelId: true, subjectName: true, examName: true, status: true } }) : [];
-    const subjectIds = [...new Set(outcomes.map((o: any) => o.curriculumSubjectId).filter(Boolean))] as string[];
+    const subjectIds = [...new Set(outcomes.map(o => o.curriculumSubjectId).filter((id): id is string => id !== null))];
     const subjects = subjectIds.length ? await tx.curriculumSubject.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, id: { in: subjectIds } }, select: { id: true, gradeLevelId: true, name: true, code: true } }) : [];
-    const gradeIds = [...new Set(outcomes.map((o: any) => o.gradeLevelId))] as string[];
+    const gradeIds = [...new Set(outcomes.map(o => o.gradeLevelId))];
     const grades = gradeIds.length ? await tx.gradeLevel.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, id: { in: gradeIds } }, select: { id: true, name: true, sequence: true }, orderBy: { sequence: "asc" } }) : [];
     return buildOutcomeCoverageDashboard(outcomes, mappings, exams, subjects, grades);
   });
@@ -304,10 +332,12 @@ curriculumRouter.get("/:organizationId/:schoolId/versions/:versionId/outcomes", 
   const s = await scope(req, res); if (!s) return;
   const version = await withTenantContext(prisma, s, tx => tx.curriculumVersion.findFirst({ where: { id: req.params.versionId, organizationId: s.organizationId, schoolId: s.schoolId } }));
   if (!version) return res.status(404).json({ error: "Curriculum version not found" });
-  const reviewStatus = req.query.reviewStatus;
-  if (reviewStatus && !["DRAFT", "IN_REVIEW", "APPROVED", "ARCHIVED"].includes(String(reviewStatus))) return res.status(400).json({ error: "Invalid review status filter" });
+  const rawReviewStatus = req.query.reviewStatus;
+  const parsedReviewStatus = rawReviewStatus ? curriculumOutcomeReviewSchema.shape.reviewStatus.safeParse(String(rawReviewStatus)) : undefined;
+  if (parsedReviewStatus && !parsedReviewStatus.success) return res.status(400).json({ error: "Invalid review status filter" });
+  const reviewStatus = parsedReviewStatus?.success ? parsedReviewStatus.data : undefined;
   const data = await withTenantContext(prisma, s, tx => tx.curriculumOutcome.findMany({
-    where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, ...(reviewStatus ? { reviewStatus: String(reviewStatus) as any } : {}) },
+    where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, ...(reviewStatus ? { reviewStatus } : {}) },
     orderBy: [{ gradeLevelId: "asc" }, { code: "asc" }]
   }));
   return res.json({ data });
@@ -326,7 +356,7 @@ curriculumRouter.post("/:organizationId/:schoolId/versions/:versionId/outcomes",
       const subject = await tx.curriculumSubject.findFirst({ where: { id: parsed.data.curriculumSubjectId, curriculumVersionId: version.id, gradeLevelId: grade.id, organizationId: s.organizationId, schoolId: s.schoolId } });
       if (!subject) return null;
     }
-    return tx.curriculumOutcome.create({ data: { ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, provenanceNote: parsed.data.provenanceNote, createdBy: s.userId } });
+    return tx.curriculumOutcome.create({ data: withoutUndefined({ ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, createdBy: s.userId }) });
   });
   if (!data) return res.status(404).json({ error: "Curriculum version, active grade, or matching subject not found" });
   return res.status(201).json({ data });
@@ -350,15 +380,15 @@ curriculumRouter.patch("/:organizationId/:schoolId/outcomes/:outcomeId", asyncRo
       const subject = await tx.curriculumSubject.findFirst({ where: { id: curriculumSubjectId, curriculumVersionId: outcome.curriculumVersionId, gradeLevelId, organizationId: s.organizationId, schoolId: s.schoolId } });
       if (!subject) return { invalidScope: true };
     }
-    const data = { ...parsed.data, curriculumSubjectId, gradeLevelId };
+    const data = withoutUndefined({ ...parsed.data, curriculumSubjectId, gradeLevelId });
     const duplicate = await tx.curriculumOutcome.findFirst({ where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: outcome.curriculumVersionId, gradeLevelId, code: data.code ?? outcome.code, id: { not: outcome.id } } });
     if (duplicate) return { conflict: true };
     return tx.curriculumOutcome.update({ where: { id: outcome.id }, data });
   });
-  if ((result as any).notFound) return res.status(404).json({ error: "Curriculum outcome not found" });
-  if ((result as any).locked) return res.status(409).json({ error: "Approved or archived outcomes must be returned to review before editing" });
-  if ((result as any).invalidScope) return res.status(400).json({ error: "Grade or subject must belong to this school and curriculum version" });
-  if ((result as any).conflict) return res.status(409).json({ error: "Outcome code already exists for this grade and curriculum version" });
+  if (hasProperty(result, "notFound")) return res.status(404).json({ error: "Curriculum outcome not found" });
+  if (hasProperty(result, "locked")) return res.status(409).json({ error: "Approved or archived outcomes must be returned to review before editing" });
+  if (hasProperty(result, "invalidScope")) return res.status(400).json({ error: "Grade or subject must belong to this school and curriculum version" });
+  if (hasProperty(result, "conflict")) return res.status(409).json({ error: "Outcome code already exists for this grade and curriculum version" });
   return res.json({ data: result });
 }));
 
@@ -373,8 +403,8 @@ curriculumRouter.delete("/:organizationId/:schoolId/outcomes/:outcomeId", asyncR
     await tx.curriculumOutcome.delete({ where: { id: outcome.id } });
     return { deleted: true };
   });
-  if ((result as any).notFound) return res.status(404).json({ error: "Curriculum outcome not found" });
-  if ((result as any).locked) return res.status(409).json({ error: "Only draft outcomes can be deleted; reviewed outcomes must be archived" });
+  if (hasProperty(result, "notFound")) return res.status(404).json({ error: "Curriculum outcome not found" });
+  if (hasProperty(result, "locked")) return res.status(409).json({ error: "Only draft outcomes can be deleted; reviewed outcomes must be archived" });
   return res.json({ data: result });
 }));
 
@@ -391,7 +421,7 @@ curriculumRouter.patch("/:organizationId/:schoolId/outcomes/:outcomeId/review", 
     return tx.curriculumOutcome.update({ where: { id: outcome.id }, data: { reviewStatus: parsed.data.reviewStatus, reviewedBy: approving ? s.userId : null, reviewedAt: approving ? new Date() : null } });
   });
   if (!data) return res.status(404).json({ error: "Curriculum outcome not found" });
-  if ((data as any).invalidTransition) return res.status(409).json({ error: "Invalid curriculum outcome review transition" });
+  if (hasProperty(data, "invalidTransition")) return res.status(409).json({ error: "Invalid curriculum outcome review transition" });
   return res.json({ data });
 }));
 
@@ -402,9 +432,9 @@ curriculumRouter.get("/:organizationId/:schoolId/outcomes/:outcomeId/assessment-
     const outcome = await tx.curriculumOutcome.findFirst({ where: { id: req.params.outcomeId, organizationId: s.organizationId, schoolId: s.schoolId } });
     if (!outcome) return null;
     const mappings = await tx.curriculumOutcomeAssessmentMapping.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, outcomeId: outcome.id }, orderBy: { createdAt: "desc" } });
-    const exams = mappings.length ? await tx.schoolAssessmentExam.findMany({ where: { id: { in: mappings.map((mapping: any) => mapping.examId) }, organizationId: s.organizationId, schoolId: s.schoolId } }) : [];
-    const byId = new Map(exams.map((exam: any) => [exam.id, exam]));
-    return mappings.map((mapping: any) => ({ ...mapping, exam: byId.get(mapping.examId) ?? null }));
+    const exams = mappings.length ? await tx.schoolAssessmentExam.findMany({ where: { id: { in: mappings.map(mapping => mapping.examId) }, organizationId: s.organizationId, schoolId: s.schoolId } }) : [];
+    const byId = new Map(exams.map(exam => [exam.id, exam]));
+    return mappings.map(mapping => ({ ...mapping, exam: byId.get(mapping.examId) ?? null }));
   });
   if (!data) return res.status(404).json({ error: "Curriculum outcome not found" });
   return res.json({ data });
@@ -421,16 +451,16 @@ curriculumRouter.post("/:organizationId/:schoolId/outcomes/:outcomeId/assessment
     if (!outcome || !exam) return { notFound: true };
     const subject = outcome.curriculumSubjectId ? await tx.curriculumSubject.findFirst({ where: { id: outcome.curriculumSubjectId, curriculumVersionId: outcome.curriculumVersionId, gradeLevelId: outcome.gradeLevelId, organizationId: s.organizationId, schoolId: s.schoolId } }) : null;
     if (outcome.curriculumSubjectId && !subject) return { invalidScope: true };
-    const alignment = validateOutcomeExamAlignment({ outcomeGradeLevelId: outcome.gradeLevelId, examGradeLevelId: exam.gradeLevelId, outcomeSubjectName: subject?.name, outcomeSubjectCode: subject?.code, examSubjectName: exam.subjectName });
+    const alignment = validateOutcomeExamAlignment({ outcomeGradeLevelId: outcome.gradeLevelId, examGradeLevelId: exam.gradeLevelId, outcomeSubjectName: subject?.name ?? null, outcomeSubjectCode: subject?.code ?? null, examSubjectName: exam.subjectName });
     if (!alignment.valid) return { invalidAlignment: alignment.reason };
     const existing = await tx.curriculumOutcomeAssessmentMapping.findFirst({ where: { organizationId: s.organizationId, schoolId: s.schoolId, outcomeId: outcome.id, examId: exam.id } });
     if (existing) return { duplicate: true };
     return tx.curriculumOutcomeAssessmentMapping.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, outcomeId: outcome.id, examId: exam.id, createdBy: s.userId } });
   });
-  if ((result as any).notFound) return res.status(404).json({ error: "Outcome or exam not found in this school" });
-  if ((result as any).invalidScope) return res.status(409).json({ error: "Outcome subject is no longer valid for its curriculum version and grade" });
-  if ((result as any).invalidAlignment) return res.status(400).json({ error: (result as any).invalidAlignment });
-  if ((result as any).duplicate) return res.status(409).json({ error: "This outcome is already mapped to the selected exam" });
+  if (hasProperty(result, "notFound")) return res.status(404).json({ error: "Outcome or exam not found in this school" });
+  if (hasProperty(result, "invalidScope")) return res.status(409).json({ error: "Outcome subject is no longer valid for its curriculum version and grade" });
+  if (hasProperty(result, "invalidAlignment")) return res.status(400).json({ error: result.invalidAlignment });
+  if (hasProperty(result, "duplicate")) return res.status(409).json({ error: "This outcome is already mapped to the selected exam" });
   return res.status(201).json({ data: result });
 }));
 
@@ -445,14 +475,19 @@ curriculumRouter.delete("/:organizationId/:schoolId/assessment-mappings/:mapping
 
 // P418: lesson planning linked to curriculum outcomes.
 const lessonStatuses = ["DRAFT", "PLANNED", "COMPLETED", "ARCHIVED"] as const;
-function lessonPlanPayload(body: any) {
-  const title = typeof body?.title === "string" ? body.title.trim() : "";
-  const outcomes = Array.isArray(body?.outcomeIds) ? body.outcomeIds.filter((x: unknown) => typeof x === "string" && x.trim()).map((x: string) => x.trim()) : [];
-  const duration = body?.durationMinutes === null || body?.durationMinutes === undefined || body?.durationMinutes === "" ? null : Number(body.durationMinutes);
+function isLessonStatus(value: string): value is typeof lessonStatuses[number] {
+  return (lessonStatuses as readonly string[]).includes(value);
+}
+function lessonPlanPayload(body: unknown) {
+  const input = typeof body === "object" && body !== null ? body as Record<string, unknown> : {};
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  const outcomes = Array.isArray(input.outcomeIds) ? input.outcomeIds.filter((x: unknown): x is string => typeof x === "string" && Boolean(x.trim())).map(x => x.trim()) : [];
+  const duration = input.durationMinutes === null || input.durationMinutes === undefined || input.durationMinutes === "" ? null : Number(input.durationMinutes);
   if (title.length < 3 || title.length > 180) return { error: "Lesson title must be between 3 and 180 characters" };
   if (duration !== null && (!Number.isInteger(duration) || duration < 1 || duration > 600)) return { error: "Duration must be between 1 and 600 minutes" };
-  if (body?.status !== undefined && !lessonStatuses.includes(body.status)) return { error: "Invalid lesson plan status" };
-  return { data: { title, objectives: body.objectives?.trim() || null, description: body.description?.trim() || null, resources: body.resources?.trim() || null, plannedDate: body.plannedDate ? asDate(String(body.plannedDate)) : null, durationMinutes: duration, status: body.status || "DRAFT", gradeLevelId: String(body.gradeLevelId || ""), curriculumSubjectId: body.curriculumSubjectId ? String(body.curriculumSubjectId) : null, outcomeIds: [...new Set(outcomes)] } };
+  if (input.status !== undefined && (typeof input.status !== "string" || !isLessonStatus(input.status))) return { error: "Invalid lesson plan status" };
+  const optionalText = (value: unknown) => typeof value === "string" ? value.trim() || null : null;
+  return { data: { title, objectives: optionalText(input.objectives), description: optionalText(input.description), resources: optionalText(input.resources), plannedDate: input.plannedDate ? new Date(`${String(input.plannedDate)}T00:00:00.000Z`) : null, durationMinutes: duration, status: input.status || "DRAFT", gradeLevelId: String(input.gradeLevelId || ""), curriculumSubjectId: input.curriculumSubjectId ? String(input.curriculumSubjectId) : null, outcomeIds: [...new Set(outcomes)] } };
 }
 
 curriculumRouter.get("/:organizationId/:schoolId/versions/:versionId/lesson-plans", asyncRoute(async (req, res) => {
@@ -460,12 +495,13 @@ curriculumRouter.get("/:organizationId/:schoolId/versions/:versionId/lesson-plan
   const data = await withTenantContext(prisma, s, async tx => {
     const version = await tx.curriculumVersion.findFirst({ where: { id: req.params.versionId, organizationId: s.organizationId, schoolId: s.schoolId } });
     if (!version) return null;
-    const plans = await tx.curriculumLessonPlan.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, ...(req.query.gradeLevelId ? { gradeLevelId: String(req.query.gradeLevelId) } : {}), ...(req.query.status && lessonStatuses.includes(String(req.query.status) as any) ? { status: String(req.query.status) } : {}) }, orderBy: [{ plannedDate: "asc" }, { createdAt: "desc" }] });
-    const links = plans.length ? await tx.curriculumLessonPlanOutcome.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: { in: plans.map((p: any) => p.id) } } }) : [];
-    const outcomes = links.length ? await tx.curriculumOutcome.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, id: { in: links.map((l: any) => l.outcomeId) } } }) : [];
-    const outcomeById = new Map(outcomes.map((o: any) => [o.id, o])); const linksByPlan = new Map<string, any[]>();
+    const requestedStatus = req.query.status ? String(req.query.status) : undefined;
+    const plans = await tx.curriculumLessonPlan.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, ...(req.query.gradeLevelId ? { gradeLevelId: String(req.query.gradeLevelId) } : {}), ...(requestedStatus && isLessonStatus(requestedStatus) ? { status: requestedStatus } : {}) }, orderBy: [{ plannedDate: "asc" }, { createdAt: "desc" }] });
+    const links = plans.length ? await tx.curriculumLessonPlanOutcome.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: { in: plans.map(p => p.id) } } }) : [];
+    const outcomes = links.length ? await tx.curriculumOutcome.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, id: { in: links.map(l => l.outcomeId) } } }) : [];
+    const outcomeById = new Map(outcomes.map(o => [o.id, o])); const linksByPlan = new Map<string, typeof outcomes>();
     for (const link of links) { const bucket = linksByPlan.get(link.lessonPlanId) || []; const outcome = outcomeById.get(link.outcomeId); if (outcome) bucket.push(outcome); linksByPlan.set(link.lessonPlanId, bucket); }
-    return plans.map((plan: any) => ({ ...plan, outcomes: linksByPlan.get(plan.id) || [] }));
+    return plans.map(plan => ({ ...plan, outcomes: linksByPlan.get(plan.id) || [] }));
   });
   if (!data) return res.status(404).json({ error: "Curriculum version not found" }); return res.json({ data });
 }));
@@ -484,12 +520,12 @@ curriculumRouter.post("/:organizationId/:schoolId/versions/:versionId/lesson-pla
     const outcomes = p.outcomeIds.length ? await tx.curriculumOutcome.findMany({ where: { id: { in: p.outcomeIds }, organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, gradeLevelId: grade.id, ...(subject ? { OR: [{ curriculumSubjectId: subject.id }, { curriculumSubjectId: null }] } : {}) } }) : [];
     if (outcomes.length !== p.outcomeIds.length) return { invalidOutcomes: true };
     const plan = await tx.curriculumLessonPlan.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id, gradeLevelId: grade.id, curriculumSubjectId: subject?.id ?? null, title: p.title, objectives: p.objectives, description: p.description, plannedDate: p.plannedDate, durationMinutes: p.durationMinutes, resources: p.resources, status: p.status, createdBy: s.userId } });
-    if (outcomes.length) await tx.curriculumLessonPlanOutcome.createMany({ data: outcomes.map((outcome: any) => ({ organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: plan.id, outcomeId: outcome.id })) });
+    if (outcomes.length) await tx.curriculumLessonPlanOutcome.createMany({ data: outcomes.map(outcome => ({ organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: plan.id, outcomeId: outcome.id })) });
     return { ...plan, outcomes };
   });
-  if ((result as any).notFound) return res.status(404).json({ error: "Curriculum version or grade not found" });
-  if ((result as any).invalidSubject) return res.status(400).json({ error: "Subject must belong to the selected version and grade" });
-  if ((result as any).invalidOutcomes) return res.status(400).json({ error: "All linked outcomes must belong to the selected curriculum version and grade" });
+  if (hasProperty(result, "notFound")) return res.status(404).json({ error: "Curriculum version or grade not found" });
+  if (hasProperty(result, "invalidSubject")) return res.status(400).json({ error: "Subject must belong to the selected version and grade" });
+  if (hasProperty(result, "invalidOutcomes")) return res.status(400).json({ error: "All linked outcomes must belong to the selected curriculum version and grade" });
   return res.status(201).json({ data: result });
 }));
 
@@ -505,9 +541,9 @@ curriculumRouter.patch("/:organizationId/:schoolId/lesson-plans/:lessonPlanId", 
     const subject = subjectId ? await tx.curriculumSubject.findFirst({ where: { id: subjectId, organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: existing.curriculumVersionId, gradeLevelId: grade.id } }) : null; if (subjectId && !subject) return { invalidSubject: true };
     const outcomes = p.outcomeIds.length ? await tx.curriculumOutcome.findMany({ where: { id: { in: p.outcomeIds }, organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: existing.curriculumVersionId, gradeLevelId: grade.id, ...(subject ? { OR: [{ curriculumSubjectId: subject.id }, { curriculumSubjectId: null }] } : {}) } }) : []; if (outcomes.length !== p.outcomeIds.length) return { invalidOutcomes: true };
     const updated = await tx.curriculumLessonPlan.update({ where: { id: existing.id }, data: { title: p.title, objectives: p.objectives, description: p.description, plannedDate: p.plannedDate, durationMinutes: p.durationMinutes, resources: p.resources, status: p.status, gradeLevelId: grade.id, curriculumSubjectId: subject?.id ?? null } });
-    await tx.curriculumLessonPlanOutcome.deleteMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: existing.id } }); if (outcomes.length) await tx.curriculumLessonPlanOutcome.createMany({ data: outcomes.map((o: any) => ({ organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: existing.id, outcomeId: o.id })) }); return { ...updated, outcomes };
+    await tx.curriculumLessonPlanOutcome.deleteMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: existing.id } }); if (outcomes.length) await tx.curriculumLessonPlanOutcome.createMany({ data: outcomes.map(o => ({ organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: existing.id, outcomeId: o.id })) }); return { ...updated, outcomes };
   });
-  if ((result as any).notFound) return res.status(404).json({ error: "Lesson plan or grade not found" }); if ((result as any).locked) return res.status(409).json({ error: "Completed or archived lesson plans cannot be edited" }); if ((result as any).invalidSubject) return res.status(400).json({ error: "Subject must belong to the selected version and grade" }); if ((result as any).invalidOutcomes) return res.status(400).json({ error: "Outcome links must match the selected grade and version" }); return res.json({ data: result });
+  if (hasProperty(result, "notFound")) return res.status(404).json({ error: "Lesson plan or grade not found" }); if (hasProperty(result, "locked")) return res.status(409).json({ error: "Completed or archived lesson plans cannot be edited" }); if (hasProperty(result, "invalidSubject")) return res.status(400).json({ error: "Subject must belong to the selected version and grade" }); if (hasProperty(result, "invalidOutcomes")) return res.status(400).json({ error: "Outcome links must match the selected grade and version" }); return res.json({ data: result });
 }));
 
 // P420 lesson-plan teacher assignments: active teaching staff only, scoped to the school.
@@ -516,7 +552,7 @@ curriculumRouter.get("/:organizationId/:schoolId/lesson-plan-teachers", asyncRou
   const data = await withTenantContext(prisma, s, async tx => {
     const designations = await tx.staffDesignation.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, isActive: true, isTeachingRole: true }, select: { id: true } });
     if (!designations.length) return [];
-    return tx.staffMember.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE", designationId: { in: designations.map((d: any) => d.id) } }, select: { id: true, employeeNumber: true, firstName: true, lastName: true, preferredName: true, designationId: true }, orderBy: [{ firstName: "asc", lastName: "asc" }] });
+    return tx.staffMember.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE", designationId: { in: designations.map(d => d.id) } }, select: { id: true, employeeNumber: true, firstName: true, lastName: true, preferredName: true, designationId: true }, orderBy: [{ firstName: "asc", lastName: "asc" }] });
   });
   return res.json({ data });
 }));
@@ -526,9 +562,9 @@ curriculumRouter.get("/:organizationId/:schoolId/lesson-plan-teacher-assignments
   const data = await withTenantContext(prisma, s, async tx => {
     const assignments = await tx.curriculumLessonPlanTeacherAssignment.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId } });
     if (!assignments.length) return [];
-    const staff = await tx.staffMember.findMany({ where: { id: { in: [...new Set(assignments.map((a: any) => a.staffMemberId))] }, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true, firstName: true, lastName: true, preferredName: true } });
-    const staffById = new Map(staff.map((t: any) => [t.id, t]));
-    return assignments.map((a: any) => ({ ...a, staff: staffById.get(a.staffMemberId) || null }));
+    const staff = await tx.staffMember.findMany({ where: { id: { in: [...new Set(assignments.map(a => a.staffMemberId))] }, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true, firstName: true, lastName: true, preferredName: true } });
+    const staffById = new Map(staff.map(t => [t.id, t]));
+    return assignments.map(a => ({ ...a, staff: staffById.get(a.staffMemberId) || null }));
   });
   return res.json({ data });
 }));
@@ -544,16 +580,16 @@ curriculumRouter.put("/:organizationId/:schoolId/lesson-plans/:lessonPlanId/teac
     if (["COMPLETED", "ARCHIVED"].includes(plan.status)) return { locked: true };
     if (staffIds.length) {
       const designations = await tx.staffDesignation.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, isActive: true, isTeachingRole: true }, select: { id: true } });
-      const staff = await tx.staffMember.findMany({ where: { id: { in: staffIds }, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE", designationId: { in: designations.map((d: any) => d.id) } }, select: { id: true } });
+      const staff = await tx.staffMember.findMany({ where: { id: { in: staffIds }, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE", designationId: { in: designations.map(d => d.id) } }, select: { id: true } });
       if (staff.length !== staffIds.length) return { invalidStaff: true };
     }
     await tx.curriculumLessonPlanTeacherAssignment.deleteMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: plan.id } });
     if (staffIds.length) await tx.curriculumLessonPlanTeacherAssignment.createMany({ data: staffIds.map((staffMemberId: string) => ({ organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: plan.id, staffMemberId, isPrimary: staffMemberId === primaryStaffId, assignedBy: s.userId })) });
     return { updated: true };
   });
-  if ((result as any).notFound) return res.status(404).json({ error: "Lesson plan not found" });
-  if ((result as any).locked) return res.status(409).json({ error: "Completed or archived plans cannot have teacher assignments changed" });
-  if ((result as any).invalidStaff) return res.status(400).json({ error: "Teachers must be active teaching staff members in this school" });
+  if (hasProperty(result, "notFound")) return res.status(404).json({ error: "Lesson plan not found" });
+  if (hasProperty(result, "locked")) return res.status(409).json({ error: "Completed or archived plans cannot have teacher assignments changed" });
+  if (hasProperty(result, "invalidStaff")) return res.status(400).json({ error: "Teachers must be active teaching staff members in this school" });
   return res.json({ data: result });
 }));
 
@@ -565,20 +601,20 @@ curriculumRouter.get("/:organizationId/:schoolId/teacher-lesson-plans", asyncRou
     if (!staff) return { staffMissing: true };
     const assignments = await tx.curriculumLessonPlanTeacherAssignment.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, staffMemberId: staff.id }, select: { lessonPlanId: true, isPrimary: true } });
     if (!assignments.length) return [];
-    const planIds = assignments.map((a: any) => a.lessonPlanId);
+    const planIds = assignments.map(a => a.lessonPlanId);
     const plans = await tx.curriculumLessonPlan.findMany({ where: { id: { in: planIds }, organizationId: s.organizationId, schoolId: s.schoolId }, orderBy: [{ plannedDate: "asc" }, { createdAt: "desc" }] });
     const reflections = await tx.curriculumLessonPlanReflection.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: { in: planIds }, staffMemberId: staff.id }, orderBy: [{ reflectedAt: "desc" }, { updatedAt: "desc" }] });
-    const reflectionHistoryByPlan = new Map<string, any[]>(); for (const reflection of reflections) { const list = reflectionHistoryByPlan.get(reflection.lessonPlanId) || []; list.push(reflection); reflectionHistoryByPlan.set(reflection.lessonPlanId, list); }
-    const assignmentByPlan = new Map(assignments.map((a: any) => [a.lessonPlanId, a]));
+    const reflectionHistoryByPlan = new Map<string, typeof reflections>(); for (const reflection of reflections) { const list = reflectionHistoryByPlan.get(reflection.lessonPlanId) || []; list.push(reflection); reflectionHistoryByPlan.set(reflection.lessonPlanId, list); }
+    const assignmentByPlan = new Map(assignments.map(a => [a.lessonPlanId, a]));
     const outcomeLinks = await tx.curriculumLessonPlanOutcome.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: { in: planIds } } });
-    const outcomeIds = [...new Set(outcomeLinks.map((l: any) => l.outcomeId))];
+    const outcomeIds = [...new Set(outcomeLinks.map(l => l.outcomeId))];
     const outcomes = outcomeIds.length ? await tx.curriculumOutcome.findMany({ where: { id: { in: outcomeIds }, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true, code: true, title: true, description: true } }) : [];
-    const outcomeMap = new Map(outcomes.map((o: any) => [o.id, o]));
-    const linksByPlan = new Map<string, any[]>();
+    const outcomeMap = new Map(outcomes.map(o => [o.id, o]));
+    const linksByPlan = new Map<string, typeof outcomes>();
     for (const link of outcomeLinks) { const list = linksByPlan.get(link.lessonPlanId) || []; const outcome = outcomeMap.get(link.outcomeId); if (outcome) list.push(outcome); linksByPlan.set(link.lessonPlanId, list); }
-    return plans.map((plan: any) => ({ ...plan, isPrimaryTeacher: !!assignmentByPlan.get(plan.id)?.isPrimary, outcomes: linksByPlan.get(plan.id) || [], reflection: reflectionHistoryByPlan.get(plan.id)?.[0] || null, reflectionHistory: reflectionHistoryByPlan.get(plan.id) || [] }));
+    return plans.map(plan => ({ ...plan, isPrimaryTeacher: !!assignmentByPlan.get(plan.id)?.isPrimary, outcomes: linksByPlan.get(plan.id) || [], reflection: reflectionHistoryByPlan.get(plan.id)?.[0] || null, reflectionHistory: reflectionHistoryByPlan.get(plan.id) || [] }));
   });
-  if ((data as any).staffMissing) return res.status(403).json({ error: "Active staff profile required for teacher workspace" });
+  if (hasProperty(data, "staffMissing")) return res.status(403).json({ error: "Active staff profile required for teacher workspace" });
   return res.json({ data });
 }));
 
@@ -597,11 +633,11 @@ curriculumRouter.patch("/:organizationId/:schoolId/teacher-lesson-plans/:lessonP
     if (requested === "COMPLETED" && plan.status !== "PLANNED") return { invalidTransition: true };
     return tx.curriculumLessonPlan.update({ where: { id: plan.id }, data: { status: requested } });
   });
-  if ((result as any).staffMissing) return res.status(403).json({ error: "Active staff profile required" });
-  if ((result as any).forbidden) return res.status(403).json({ error: "Only assigned teachers can update this lesson" });
-  if ((result as any).notFound) return res.status(404).json({ error: "Lesson plan not found" });
-  if ((result as any).locked) return res.status(409).json({ error: "Completed or archived lessons cannot be changed" });
-  if ((result as any).invalidTransition) return res.status(409).json({ error: "Lesson must be PLANNED before it can be marked COMPLETED" });
+  if (hasProperty(result, "staffMissing")) return res.status(403).json({ error: "Active staff profile required" });
+  if (hasProperty(result, "forbidden")) return res.status(403).json({ error: "Only assigned teachers can update this lesson" });
+  if (hasProperty(result, "notFound")) return res.status(404).json({ error: "Lesson plan not found" });
+  if (hasProperty(result, "locked")) return res.status(409).json({ error: "Completed or archived lessons cannot be changed" });
+  if (hasProperty(result, "invalidTransition")) return res.status(409).json({ error: "Lesson must be PLANNED before it can be marked COMPLETED" });
   return res.json({ data: result });
 }));
 
@@ -617,9 +653,9 @@ curriculumRouter.put("/:organizationId/:schoolId/teacher-lesson-plans/:lessonPla
     const staff = await tx.staffMember.findFirst({ where: { userId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true };
     const assignment = await tx.curriculumLessonPlanTeacherAssignment.findFirst({ where: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: req.params.lessonPlanId, staffMemberId: staff.id } }); if (!assignment) return { forbidden: true };
     const plan = await tx.curriculumLessonPlan.findFirst({ where: { id: req.params.lessonPlanId, organizationId: s.organizationId, schoolId: s.schoolId } }); if (!plan) return { notFound: true }; if (plan.status !== "COMPLETED") return { notCompleted: true };
-    return tx.curriculumLessonPlanReflection.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: plan.id, staffMemberId: staff.id, teachingNotes: values.teachingNotes, challenges: values.challenges, followUpActions: values.followUpActions, actualDurationMinutes: duration ?? null } });
+    return tx.curriculumLessonPlanReflection.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, lessonPlanId: plan.id, staffMemberId: staff.id, teachingNotes: values.teachingNotes ?? null, challenges: values.challenges ?? null, followUpActions: values.followUpActions ?? null, actualDurationMinutes: duration ?? null } });
   });
-  if ((result as any).staffMissing) return res.status(403).json({ error: "Active staff profile required" }); if ((result as any).forbidden) return res.status(403).json({ error: "Only assigned teachers can save reflections" }); if ((result as any).notFound) return res.status(404).json({ error: "Lesson plan not found" }); if ((result as any).notCompleted) return res.status(409).json({ error: "Reflection is available after the lesson is marked completed" }); return res.json({ data: result });
+  if (hasProperty(result, "staffMissing")) return res.status(403).json({ error: "Active staff profile required" }); if (hasProperty(result, "forbidden")) return res.status(403).json({ error: "Only assigned teachers can save reflections" }); if (hasProperty(result, "notFound")) return res.status(404).json({ error: "Lesson plan not found" }); if (hasProperty(result, "notCompleted")) return res.status(409).json({ error: "Reflection is available after the lesson is marked completed" }); return res.json({ data: result });
 }));
 
 
@@ -634,7 +670,7 @@ curriculumRouter.get("/:organizationId/:schoolId/lesson-reflection-tasks", async
 
 curriculumRouter.post("/:organizationId/:schoolId/lesson-reflection-tasks", asyncRoute(async (req, res) => {
   const s = await scope(req, res, "academics.manage"); if (!s) return; const { reflectionId, title, description, priority, dueAt } = req.body || {}; if (typeof reflectionId !== "string" || !reflectionId.trim()) return res.status(400).json({ error: "reflectionId is required" }); if (typeof title !== "string" || !title.trim() || title.trim().length > 240) return res.status(400).json({ error: "title is required (max 240 characters)" }); if (description != null && (typeof description !== "string" || description.length > 3000)) return res.status(400).json({ error: "description must be text up to 3000 characters" }); if (priority !== undefined && !["LOW","MEDIUM","HIGH"].includes(priority)) return res.status(400).json({ error: "priority must be LOW, MEDIUM, or HIGH" }); if (dueAt !== undefined && dueAt !== null && (typeof dueAt !== "string" || !Number.isFinite(Date.parse(dueAt)))) return res.status(400).json({ error: "dueAt must be a valid date" });
-  const result = await withTenantContext(prisma, s, async tx => { const reflection = await tx.curriculumLessonPlanReflection.findFirst({ where: { id: reflectionId, organizationId: s.organizationId, schoolId: s.schoolId } }); if (!reflection) return { notFound: true }; const staff = await tx.staffMember.findFirst({ where: { id: reflection.staffMemberId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true }; const plan = await tx.curriculumLessonPlan.findFirst({ where: { id: reflection.lessonPlanId, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true } }); if (!plan) return { notFound: true }; return tx.curriculumLessonReflectionTask.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, reflectionId: reflection.id, lessonPlanId: plan.id, assignedToStaffMemberId: staff.id, createdByUserId: s.userId, title: title.trim(), description: description?.trim() || null, priority: priority || "MEDIUM", dueAt: dueAt ? new Date(dueAt) : null } }); }); if ((result as any).notFound) return res.status(404).json({ error: "Reflection or lesson plan not found" }); if ((result as any).staffMissing) return res.status(409).json({ error: "Assigned staff profile is inactive or missing" });
+  const result = await withTenantContext(prisma, s, async tx => { const reflection = await tx.curriculumLessonPlanReflection.findFirst({ where: { id: reflectionId, organizationId: s.organizationId, schoolId: s.schoolId } }); if (!reflection) return { notFound: true }; const staff = await tx.staffMember.findFirst({ where: { id: reflection.staffMemberId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true }; const plan = await tx.curriculumLessonPlan.findFirst({ where: { id: reflection.lessonPlanId, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true } }); if (!plan) return { notFound: true }; return tx.curriculumLessonReflectionTask.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, reflectionId: reflection.id, lessonPlanId: plan.id, assignedToStaffMemberId: staff.id, createdByUserId: s.userId, title: title.trim(), description: description?.trim() || null, priority: priority || "MEDIUM", dueAt: dueAt ? new Date(dueAt) : null } }); });   if ("notFound" in result) return res.status(404).json({ error: "Reflection or lesson plan not found" }); if ("staffMissing" in result) return res.status(409).json({ error: "Assigned staff profile is inactive or missing" });
   await withTenantContext(prisma, s, async tx => { const recipient = await tx.staffMember.findFirst({ where: { id: result.assignedToStaffMemberId, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true } }); if (!recipient) return; await tx.curriculumLessonReflectionTaskNotification.createMany({ data: [{ organizationId: s.organizationId, schoolId: s.schoolId, recipientStaffMemberId: recipient.id, taskId: result.id, notificationType: "ASSIGNED", title: "New follow-up task assigned", body: result.title, dedupeKey: `${s.organizationId}:${s.schoolId}:${result.id}:ASSIGNED` }], skipDuplicates: true }); }); return res.status(201).json({ data: result });
 }));
 
@@ -643,11 +679,11 @@ curriculumRouter.patch("/:organizationId/:schoolId/lesson-reflection-tasks/:task
 }));
 
 curriculumRouter.get("/:organizationId/:schoolId/teacher-lesson-reflection-tasks", asyncRoute(async (req, res) => {
-  const s = await scope(req, res, "academics.read"); if (!s) return; const data = await withTenantContext(prisma, s, async tx => { const staff = await tx.staffMember.findFirst({ where: { userId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true }; return tx.curriculumLessonReflectionTask.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, assignedToStaffMemberId: staff.id }, orderBy: [{ dueAt: "asc" }, { createdAt: "desc" }], take: 300 }); }); if ((data as any).staffMissing) return res.status(403).json({ error: "Active staff profile required" }); return res.json({ data });
+  const s = await scope(req, res, "academics.read"); if (!s) return; const data = await withTenantContext(prisma, s, async tx => { const staff = await tx.staffMember.findFirst({ where: { userId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true }; return tx.curriculumLessonReflectionTask.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, assignedToStaffMemberId: staff.id }, orderBy: [{ dueAt: "asc" }, { createdAt: "desc" }], take: 300 }); }); if (hasProperty(data, "staffMissing")) return res.status(403).json({ error: "Active staff profile required" }); return res.json({ data });
 }));
 
 curriculumRouter.patch("/:organizationId/:schoolId/teacher-lesson-reflection-tasks/:taskId", asyncRoute(async (req, res) => {
-  const s = await scope(req, res, "academics.read"); if (!s) return; const status = req.body?.status; const completionNotes = req.body?.completionNotes; if (status !== undefined && !["IN_PROGRESS","COMPLETED"].includes(status)) return res.status(400).json({ error: "Task status must be IN_PROGRESS or COMPLETED" }); if (completionNotes !== undefined && completionNotes !== null && (typeof completionNotes !== "string" || completionNotes.length > 3000)) return res.status(400).json({ error: "completionNotes must be text up to 3000 characters" }); if (status === undefined && completionNotes === undefined) return res.status(400).json({ error: "No task update supplied" }); const result = await withTenantContext(prisma, s, async tx => { const staff = await tx.staffMember.findFirst({ where: { userId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true }; const task = await tx.curriculumLessonReflectionTask.findFirst({ where: { id: req.params.taskId, organizationId: s.organizationId, schoolId: s.schoolId, assignedToStaffMemberId: staff.id } }); if (!task) return { forbidden: true }; if (task.status === "COMPLETED" && status && status !== "COMPLETED") return { locked: true }; return tx.curriculumLessonReflectionTask.update({ where: { id: task.id }, data: { ...(status === undefined ? {} : { status }), ...(completionNotes === undefined ? {} : { completionNotes: completionNotes?.trim() || null }), ...(status === "COMPLETED" ? { completedAt: new Date() } : {}) } }); }); if ((result as any).staffMissing) return res.status(403).json({ error: "Active staff profile required" }); if ((result as any).forbidden) return res.status(403).json({ error: "Only the assigned teacher can update this task" }); if ((result as any).locked) return res.status(409).json({ error: "Completed task cannot be reopened" }); return res.json({ data: result });
+  const s = await scope(req, res, "academics.read"); if (!s) return; const status = req.body?.status; const completionNotes = req.body?.completionNotes; if (status !== undefined && !["IN_PROGRESS","COMPLETED"].includes(status)) return res.status(400).json({ error: "Task status must be IN_PROGRESS or COMPLETED" }); if (completionNotes !== undefined && completionNotes !== null && (typeof completionNotes !== "string" || completionNotes.length > 3000)) return res.status(400).json({ error: "completionNotes must be text up to 3000 characters" }); if (status === undefined && completionNotes === undefined) return res.status(400).json({ error: "No task update supplied" }); const result = await withTenantContext(prisma, s, async tx => { const staff = await tx.staffMember.findFirst({ where: { userId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true }; const task = await tx.curriculumLessonReflectionTask.findFirst({ where: { id: req.params.taskId, organizationId: s.organizationId, schoolId: s.schoolId, assignedToStaffMemberId: staff.id } }); if (!task) return { forbidden: true }; if (task.status === "COMPLETED" && status && status !== "COMPLETED") return { locked: true }; return tx.curriculumLessonReflectionTask.update({ where: { id: task.id }, data: { ...(status === undefined ? {} : { status }), ...(completionNotes === undefined ? {} : { completionNotes: completionNotes?.trim() || null }), ...(status === "COMPLETED" ? { completedAt: new Date() } : {}) } }); }); if (hasProperty(result, "staffMissing")) return res.status(403).json({ error: "Active staff profile required" }); if (hasProperty(result, "forbidden")) return res.status(403).json({ error: "Only the assigned teacher can update this task" }); if (hasProperty(result, "locked")) return res.status(409).json({ error: "Completed task cannot be reopened" }); return res.json({ data: result });
 }));
 
 // P423 academic coordinator reflection review and follow-up management.
@@ -655,13 +691,13 @@ curriculumRouter.patch("/:organizationId/:schoolId/teacher-lesson-reflection-tas
 curriculumRouter.get("/:organizationId/:schoolId/teacher-task-notifications", asyncRoute(async (req, res) => {
   const s = await scope(req, res, "academics.read"); if (!s) return;
   const data = await withTenantContext(prisma, s, async tx => { const staff = await tx.staffMember.findFirst({ where: { userId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true }; return tx.curriculumLessonReflectionTaskNotification.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, recipientStaffMemberId: staff.id }, orderBy: [{ createdAt: "desc" }], take: 100 }); });
-  if ((data as any).staffMissing) return res.status(403).json({ error: "Active staff profile required" }); return res.json({ data });
+  if (hasProperty(data, "staffMissing")) return res.status(403).json({ error: "Active staff profile required" }); return res.json({ data });
 }));
 
 curriculumRouter.patch("/:organizationId/:schoolId/teacher-task-notifications/:notificationId/read", asyncRoute(async (req, res) => {
   const s = await scope(req, res, "academics.read"); if (!s) return;
   const result = await withTenantContext(prisma, s, async tx => { const staff = await tx.staffMember.findFirst({ where: { userId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true }; const n = await tx.curriculumLessonReflectionTaskNotification.findFirst({ where: { id: req.params.notificationId, organizationId: s.organizationId, schoolId: s.schoolId, recipientStaffMemberId: staff.id } }); if (!n) return null; return tx.curriculumLessonReflectionTaskNotification.update({ where: { id: n.id }, data: { readAt: n.readAt || new Date() } }); });
-  if ((result as any).staffMissing) return res.status(403).json({ error: "Active staff profile required" }); if (!result) return res.status(404).json({ error: "Notification not found" }); return res.json({ data: result });
+  if (hasProperty(result, "staffMissing")) return res.status(403).json({ error: "Active staff profile required" }); if (!result) return res.status(404).json({ error: "Notification not found" }); return res.json({ data: result });
 }));
 
 // Coordinator-triggered, deduplicated reminder generation for due-soon and overdue tasks.
@@ -678,9 +714,9 @@ curriculumRouter.get("/:organizationId/:schoolId/lesson-reflection-reviews", asy
   const data = await withTenantContext(prisma, s, async tx => {
     const reflectedAtFilter = fromDate || toDate ? { reflectedAt: { ...(fromDate ? { gte: new Date(`${fromDate}T00:00:00.000Z`) } : {}), ...(toDate ? { lte: new Date(`${toDate}T23:59:59.999Z`) } : {}) } } : {};
     const rows = await tx.curriculumLessonPlanReflection.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, ...(followUpStatus === "ALL" ? {} : { followUpStatus }), ...(staffMemberId ? { staffMemberId } : {}), ...reflectedAtFilter }, orderBy: [{ reflectedAt: "desc" }], take: 500 });
-    const planIds = [...new Set(rows.map((r: any) => r.lessonPlanId))]; const plans = planIds.length ? await tx.curriculumLessonPlan.findMany({ where: { id: { in: planIds }, organizationId: s.organizationId, schoolId: s.schoolId, ...(gradeLevelId ? { gradeLevelId } : {}), ...(curriculumSubjectId ? { curriculumSubjectId } : {}) }, select: { id: true, title: true, plannedDate: true, durationMinutes: true, gradeLevelId: true, curriculumSubjectId: true, status: true } }) : []; const planMap = new Map(plans.map((p: any) => [p.id, p]));
-    const staffIds = [...new Set(rows.filter((r: any) => planMap.has(r.lessonPlanId)).map((r: any) => r.staffMemberId))]; const staffRows = staffIds.length ? await tx.staffMember.findMany({ where: { id: { in: staffIds }, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true, firstName: true, lastName: true, preferredName: true, employeeNumber: true } }) : []; const staffMap = new Map(staffRows.map((st: any) => [st.id, st]));
-    return rows.filter((r: any) => planMap.has(r.lessonPlanId)).map((r: any) => ({ ...r, lessonPlan: planMap.get(r.lessonPlanId), teacher: staffMap.get(r.staffMemberId) || null }));
+    const planIds = [...new Set(rows.map(r => r.lessonPlanId))]; const plans = planIds.length ? await tx.curriculumLessonPlan.findMany({ where: { id: { in: planIds }, organizationId: s.organizationId, schoolId: s.schoolId, ...(gradeLevelId ? { gradeLevelId } : {}), ...(curriculumSubjectId ? { curriculumSubjectId } : {}) }, select: { id: true, title: true, plannedDate: true, durationMinutes: true, gradeLevelId: true, curriculumSubjectId: true, status: true } }) : []; const planMap = new Map(plans.map(p => [p.id, p]));
+    const staffIds = [...new Set(rows.filter(r => planMap.has(r.lessonPlanId)).map(r => r.staffMemberId))]; const staffRows = staffIds.length ? await tx.staffMember.findMany({ where: { id: { in: staffIds }, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true, firstName: true, lastName: true, preferredName: true, employeeNumber: true } }) : []; const staffMap = new Map(staffRows.map(st => [st.id, st]));
+    return rows.filter(r => planMap.has(r.lessonPlanId)).map(r => ({ ...r, lessonPlan: planMap.get(r.lessonPlanId), teacher: staffMap.get(r.staffMemberId) || null }));
   }); return res.json({ data });
 }));
 
@@ -692,7 +728,7 @@ curriculumRouter.patch("/:organizationId/:schoolId/lesson-reflection-reviews/:re
 curriculumRouter.delete("/:organizationId/:schoolId/lesson-plans/:lessonPlanId", asyncRoute(async (req, res) => {
   const s = await scope(req, res, "academics.manage"); if (!s) return; if (!await entitlement(s.organizationId, s.schoolId)) return res.status(402).json({ error: "Curriculum configuration is not included in the active subscription" });
   const result = await withTenantContext(prisma, s, async tx => { const plan = await tx.curriculumLessonPlan.findFirst({ where: { id: req.params.lessonPlanId, organizationId: s.organizationId, schoolId: s.schoolId } }); if (!plan) return { notFound: true }; if (plan.status !== "DRAFT") return { locked: true }; return tx.curriculumLessonPlan.delete({ where: { id: plan.id } }); });
-  if ((result as any).notFound) return res.status(404).json({ error: "Lesson plan not found" }); if ((result as any).locked) return res.status(409).json({ error: "Only draft lesson plans can be deleted; planned or completed plans must be retained" }); return res.json({ data: { deleted: true } });
+  if (hasProperty(result, "notFound")) return res.status(404).json({ error: "Lesson plan not found" }); if (hasProperty(result, "locked")) return res.status(409).json({ error: "Only draft lesson plans can be deleted; planned or completed plans must be retained" }); return res.json({ data: { deleted: true } });
 }));
 
 
@@ -705,8 +741,7 @@ curriculumRouter.post("/:organizationId/:schoolId/versions/:versionId/subjects",
     const grade = await tx.gradeLevel.findFirst({ where: { id: parsed.data.gradeLevelId, organizationId: s.organizationId, schoolId: s.schoolId } });
     if (!version || !grade) return null;
     return tx.curriculumSubject.create({
-      data: { ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId,
-        curriculumVersionId: version.id, maxMarks: parsed.data.maxMarks, passMarks: parsed.data.passMarks }
+      data: withoutUndefined({ ...parsed.data, metadata: parsed.data.metadata as Prisma.InputJsonValue | undefined, organizationId: s.organizationId, schoolId: s.schoolId, curriculumVersionId: version.id })
     });
   });
   if (!data) return res.status(404).json({ error: "Curriculum version or grade level not found in this school" });
@@ -730,6 +765,10 @@ curriculumRouter.get("/:organizationId/:schoolId/versions/:versionId/subjects", 
 // P428: teacher reminder preferences and coordinator school defaults.
 const TEACHER_TASK_DUE_SOON_CATEGORY = "TEACHER_TASK_DUE_SOON";
 const TEACHER_TASK_OVERDUE_CATEGORY = "TEACHER_TASK_OVERDUE";
+const reminderAuditActions = ["CREATE", "UPDATE", "RESET"] as const;
+function isReminderAuditAction(value: string): value is typeof reminderAuditActions[number] {
+  return (reminderAuditActions as readonly string[]).includes(value);
+}
 curriculumRouter.get("/:organizationId/:schoolId/teacher-task-reminder-preferences", asyncRoute(async (req, res) => {
   const s = await scope(req, res, "academics.read"); if (!s) return;
   const data = await withTenantContext(prisma, s, async tx => {
@@ -738,18 +777,17 @@ curriculumRouter.get("/:organizationId/:schoolId/teacher-task-reminder-preferenc
     const prefs = await tx.notificationPreference.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, userId: s.userId, channel: "IN_APP", category: { in: [TEACHER_TASK_DUE_SOON_CATEGORY, TEACHER_TASK_OVERDUE_CATEGORY] } } });
     return { dueSoonEnabled: prefs.find(p => p.category === TEACHER_TASK_DUE_SOON_CATEGORY)?.enabled ?? true, overdueEnabled: prefs.find(p => p.category === TEACHER_TASK_OVERDUE_CATEGORY)?.enabled ?? true };
   });
-  if ((data as any).staffMissing) return res.status(403).json({ error: "Active staff profile required" }); return res.json({ data });
+  if (hasProperty(data, "staffMissing")) return res.status(403).json({ error: "Active staff profile required" }); return res.json({ data });
 }));
 curriculumRouter.patch("/:organizationId/:schoolId/teacher-task-reminder-preferences", asyncRoute(async (req, res) => {
   const s = await scope(req, res, "academics.read"); if (!s) return; const { dueSoonEnabled, overdueEnabled } = req.body || {};
   if (typeof dueSoonEnabled !== "boolean" && typeof overdueEnabled !== "boolean") return res.status(400).json({ error: "At least one preference boolean is required" });
   const result = await withTenantContext(prisma, s, async tx => {
     const staff = await tx.staffMember.findFirst({ where: { userId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE" }, select: { id: true } }); if (!staff) return { staffMissing: true };
-    const updates = [] as any[];
-    for (const [category, enabled] of [[TEACHER_TASK_DUE_SOON_CATEGORY, dueSoonEnabled], [TEACHER_TASK_OVERDUE_CATEGORY, overdueEnabled]] as const) { if (typeof enabled !== "boolean") continue; updates.push(await tx.notificationPreference.upsert({ where: { organizationId_schoolId_userId_category_channel: { organizationId: s.organizationId, schoolId: s.schoolId, userId: s.userId, category, channel: "IN_APP" } }, create: { organizationId: s.organizationId, schoolId: s.schoolId, userId: s.userId, category, channel: "IN_APP", enabled }, update: { enabled } })); }
+    for (const [category, enabled] of [[TEACHER_TASK_DUE_SOON_CATEGORY, dueSoonEnabled], [TEACHER_TASK_OVERDUE_CATEGORY, overdueEnabled]] as const) { if (typeof enabled !== "boolean") continue; await tx.notificationPreference.upsert({ where: { organizationId_schoolId_userId_category_channel: { organizationId: s.organizationId, schoolId: s.schoolId, userId: s.userId, category, channel: "IN_APP" } }, create: { organizationId: s.organizationId, schoolId: s.schoolId, userId: s.userId, category, channel: "IN_APP", enabled }, update: { enabled } }); }
     return { dueSoonEnabled, overdueEnabled };
   });
-  if ((result as any).staffMissing) return res.status(403).json({ error: "Active staff profile required" }); return res.json({ data: result });
+  if (hasProperty(result, "staffMissing")) return res.status(403).json({ error: "Active staff profile required" }); return res.json({ data: result });
 }));
 // P430: coordinator-safe aggregate teacher reminder preference insight (no individual identities).
 curriculumRouter.get("/:organizationId/:schoolId/teacher-task-reminder-preference-summary", asyncRoute(async (req, res) => {
@@ -760,7 +798,7 @@ curriculumRouter.get("/:organizationId/:schoolId/teacher-task-reminder-preferenc
     const designationIds = teachingDesignations.map(d => d.id);
     if (!designationIds.length) return { suppressed: true, minimumCohortSize: 5, reason: "COHORT_BELOW_PRIVACY_THRESHOLD" };
     const staff = await tx.staffMember.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, status: "ACTIVE", userId: { not: null }, designationId: { in: designationIds } }, select: { userId: true } });
-    const teacherIds = new Set(staff.map(x => x.userId).filter(Boolean));
+    const teacherIds = new Set(staff.map(x => x.userId).filter((userId): userId is string => userId !== null));
     // Suppress all metrics for cohorts below 5 to reduce re-identification risk.
     if (teacherIds.size < 5) return { suppressed: true, minimumCohortSize: 5, reason: "COHORT_BELOW_PRIVACY_THRESHOLD" };
     const prefs = await tx.notificationPreference.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, channel: "IN_APP", category: { in: [TEACHER_TASK_DUE_SOON_CATEGORY, TEACHER_TASK_OVERDUE_CATEGORY] }, userId: { in: [...teacherIds] } }, select: { userId: true, category: true, enabled: true } });
@@ -791,11 +829,6 @@ curriculumRouter.patch("/:organizationId/:schoolId/lesson-reflection-task-remind
   }); return res.json({ data });
 }));
 
-// P434: asynchronous reminder policy audit export jobs (large exports).
-function reminderAuditCsv(rows: any[]) {
-  const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  return ["createdAt,actorUserId,action,previousValues,newValues", ...rows.map(r => [r.createdAt.toISOString(), r.actorUserId, r.action, JSON.stringify(r.previousValues), JSON.stringify(r.newValues)].map(esc).join(","))].join("\n");
-}
 // P437: bounded school/requester queue capacity and duplicate active-request protection.
 curriculumRouter.post("/:organizationId/:schoolId/lesson-reflection-task-reminder-policy-export-jobs", asyncRoute(async (req, res) => {
   const s = await scope(req, res, "academics.manage"); if (!s) return;
@@ -813,7 +846,7 @@ curriculumRouter.post("/:organizationId/:schoolId/lesson-reflection-task-reminde
     const [schoolActive, requesterActive, duplicate] = await Promise.all([
       tx.teacherTaskReminderPolicyExportJob.count({ where: activeWhere }),
       tx.teacherTaskReminderPolicyExportJob.count({ where: requesterWhere }),
-      tx.teacherTaskReminderPolicyExportJob.findFirst({ where: { ...requesterWhere, status: "QUEUED", filters } , select: { id: true, createdAt: true } })
+      tx.teacherTaskReminderPolicyExportJob.findFirst({ where: { ...requesterWhere, status: "QUEUED", filters: { equals: filters } } , select: { id: true, createdAt: true } })
     ]);
     if (duplicate) return { kind: "duplicate" as const, duplicate };
     if (schoolActive >= SCHOOL_QUEUE_CAP || requesterActive >= REQUESTER_QUEUE_CAP) return { kind: "capacity" as const, schoolActive, requesterActive, schoolCap: SCHOOL_QUEUE_CAP, requesterCap: REQUESTER_QUEUE_CAP };
@@ -891,15 +924,14 @@ curriculumRouter.get("/:organizationId/:schoolId/lesson-reflection-task-reminder
   if ((before && Number.isNaN(before.getTime())) || (after && Number.isNaN(after.getTime()))) return res.status(400).json({ error: "Invalid date filter" });
   if (before && after && after > before) return res.status(400).json({ error: "From date must not be after To date" });
   const action = req.query.action ? String(req.query.action).toUpperCase() : undefined;
-  if (action && !["CREATE", "UPDATE", "RESET"].includes(action)) return res.status(400).json({ error: "Invalid action filter" });
+  if (action && !isReminderAuditAction(action)) return res.status(400).json({ error: "Invalid action filter" });
   const actor = req.query.actor ? String(req.query.actor).trim().slice(0, 128) : undefined;
   const cursor = req.query.cursor ? String(req.query.cursor) : undefined;
   const data = await withTenantContext(prisma, s, async tx => {
-    const where: any = { organizationId: s.organizationId, schoolId: s.schoolId,
+    const where: Prisma.TeacherTaskReminderPolicyAuditWhereInput = { organizationId: s.organizationId, schoolId: s.schoolId,
       ...(action ? { action } : {}), ...(actor ? { actorUserId: { contains: actor, mode: "insensitive" } } : {}),
       ...(before || after ? { createdAt: { ...(before ? { lt: before } : {}), ...(after ? { gte: after } : {}) } } : {}) };
-    let cursorRow: any = null;
-    if (cursor) cursorRow = await tx.teacherTaskReminderPolicyAudit.findFirst({ where: { id: cursor, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true, createdAt: true } });
+    const cursorRow = cursor ? await tx.teacherTaskReminderPolicyAudit.findFirst({ where: { id: cursor, organizationId: s.organizationId, schoolId: s.schoolId }, select: { id: true, createdAt: true } }) : null;
     if (cursor && !cursorRow) return { entries: [], nextCursor: null, total: 0 };
     const pageWhere = cursorRow ? { ...where, OR: [{ createdAt: { lt: cursorRow.createdAt } }, { createdAt: cursorRow.createdAt, id: { lt: cursorRow.id } }] } : where;
     if (req.query.format === "csv") return { entries: await tx.teacherTaskReminderPolicyAudit.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1000 }), nextCursor: null, total: 0 };
@@ -908,10 +940,10 @@ curriculumRouter.get("/:organizationId/:schoolId/lesson-reflection-task-reminder
     return { entries: page, nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null, total: await tx.teacherTaskReminderPolicyAudit.count({ where }) };
   });
   if (req.query.format === "csv") {
-    const rows = (data as any).entries as any[];
+    const rows = data.entries;
     const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const csv = ["createdAt,actorUserId,action,previousValues,newValues", ...rows.map(r => [r.createdAt.toISOString(), r.actorUserId, r.action, JSON.stringify(r.previousValues), JSON.stringify(r.newValues)].map(esc).join(","))].join("\n");
     res.setHeader("Content-Type", "text/csv; charset=utf-8"); res.setHeader("Content-Disposition", "attachment; filename=reminder-policy-audit.csv"); return res.send(csv);
   }
-  return res.json({ data: (data as any).entries, nextCursor: (data as any).nextCursor, total: (data as any).total, limit });
+  return res.json({ data: data.entries, nextCursor: data.nextCursor, total: data.total, limit });
 }));

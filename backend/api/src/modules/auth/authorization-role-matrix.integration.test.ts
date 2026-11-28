@@ -3,7 +3,7 @@ import { hasPermission, type AuthorizationContext } from "./permissions.js";
 import { matchesSchoolPermission } from "./school-permissions.js";
 
 // Synthetic fixtures: these tests exercise helper contracts only, not live memberships or routes.
-const fixtures: Record<string, AuthorizationContext> = {
+const fixtures = {
   platformAdmin: { userId: "pa-1", permissions: new Set(), isPlatformAdmin: true },
   schoolAdmin: { userId: "sa-1", organizationId: "org-1", schoolId: "school-1", permissions: new Set(["students.*", "attendance.*", "school.settings.manage"]) },
   principal: { userId: "pr-1", organizationId: "org-1", schoolId: "school-1", permissions: new Set(["students.*", "staff.*", "attendance.*", "reports.read"]) },
@@ -16,7 +16,7 @@ const fixtures: Record<string, AuthorizationContext> = {
   transportStaff: { userId: "ts-1", organizationId: "org-1", schoolId: "school-1", permissions: new Set(["transport.*", "students.read"]) },
   hostelStaff: { userId: "hs-1", organizationId: "org-1", schoolId: "school-1", permissions: new Set(["hostel.*", "students.read"]) },
   canteenStaff: { userId: "cs-1", organizationId: "org-1", schoolId: "school-1", permissions: new Set(["canteen.*", "students.read"]) },
-};
+} satisfies Record<string, AuthorizationContext>;
 
 describe("P467 role permission matrix contract", () => {
   it("platform admin fixture allows a permission without grants", () => expect(hasPermission(fixtures.platformAdmin, "system.audit.manage")).toBe(true));

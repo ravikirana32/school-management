@@ -48,8 +48,12 @@ const nodeMajor = Number(process.versions.node.split('.')[0]);
 const nodeRangeOkay = nodeMajor >= 22 && nodeMajor < 23;
 const registry = spawnSync('npm', ['config', 'get', 'registry'], { encoding: 'utf8', timeout: 4000 });
 const registryUrl = registry.status === 0 ? registry.stdout.trim() : null;
-const pnpm = spawnSync('pnpm', ['--version'], { encoding: 'utf8', timeout: 3000 });
-const pnpmAvailable = pnpm.status === 0 && pnpm.stdout.trim() === '9.15.0';
+const directPnpm = spawnSync('pnpm', ['--version'], { encoding: 'utf8', timeout: 3000 });
+const corepackPnpm = directPnpm.status === 0
+  ? directPnpm
+  : spawnSync('corepack', ['pnpm', '--version'], { encoding: 'utf8', timeout: 10000 });
+const pnpmVersion = corepackPnpm.status === 0 ? corepackPnpm.stdout.trim() : null;
+const pnpmAvailable = pnpmVersion === '9.15.0';
 const summary = {
   phase: 'P501', nodeVersion: process.versions.node, nodeRangeOkay,
   packageManager, pinned, workspaceFilePresent: workspaceExists,
@@ -57,7 +61,7 @@ const summary = {
   dependencyDeclarationCount: dependencyCount, workspaceReferenceCount: workspaceRefs.length,
   unresolvedWorkspaceReferences: issues.filter((issue) => issue.includes('has no matching package')),
   manifestIssues: issues, lockfilePresent: lockExists,
-  pnpmAvailableAndPinned: pnpmAvailable, configuredRegistry: registryUrl,
+  pnpmVersion, pnpmAvailableAndPinned: pnpmAvailable, configuredRegistry: registryUrl,
   readiness: issues.length === 0 && workspaceExists && pinned && nodeRangeOkay && lockExists && pnpmAvailable,
   lockfileGenerationNeeded: !lockExists,
   nextAction: !lockExists ? 'Provision pnpm 9.15.0 and generate pnpm-lock.yaml with registry access; then install using --frozen-lockfile.' : 'Run frozen install and build/typecheck checks.'

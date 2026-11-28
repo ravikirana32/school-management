@@ -14,7 +14,7 @@ const communicationTemplatePresets:CommunicationTemplatePreset[]=[
 ];
 const communicationTemplateVariables=["academicYear"] as const;
 function renderCommunicationTemplate(value:string,vars:Record<string,string>){return value.replace(/{{\s*([A-Za-z][A-Za-z0-9_]*)\s*}}/g,(_m,key:string)=>vars[key]??`{{${key}}}`);}
-function validateCommunicationTemplate(value:string){const keys=[...value.matchAll(/{{\s*([A-Za-z][A-Za-z0-9_]*)\s*}}/g)].map(m=>m[1]);return keys.filter(k=>!communicationTemplateVariables.includes(k as any));}
+function validateCommunicationTemplate(value:string){const keys=[...value.matchAll(/{{\s*([A-Za-z][A-Za-z0-9_]*)\s*}}/g)].map(m=>m[1]);return keys.filter(k=>!communicationTemplateVariables.includes(k as typeof communicationTemplateVariables[number]));}
 
 export function CommunicationWorkspace(){
  const session=useSchoolAdminSession();const {api,org,school,request,can,years}=session;

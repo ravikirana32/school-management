@@ -1,3 +1,5 @@
+import type { NextFunction, Request, Response } from "express";
+import type { Prisma } from "@prisma/client";
 import { Router } from "express";
 import { prisma } from "../../lib/prisma.js";
 import { authenticate } from "../auth/auth.middleware.js";
@@ -5,10 +7,12 @@ import { withTenantContext } from "../auth/tenant-context.js";
 import { hasSchoolPermission } from "../auth/school-permissions.js";
 import { hasActiveSchoolMembership } from "../schools/school-config.authorization.js";
 
+type RouteParams = { [key: string]: string; organizationId: string; schoolId: string };
+type RouteRequest = Request<RouteParams>;
 export const journeyRouter = Router();
 journeyRouter.use(authenticate);
-const wrap = (fn: (req:any,res:any)=>Promise<any>) =>
-  (req:any,res:any,next:any) => Promise.resolve(fn(req,res)).catch(next);
+const wrap = (fn: (req: RouteRequest,res: Response)=>Promise<unknown>) =>
+  (req: Request,res: Response,next: NextFunction) => Promise.resolve(fn(req as RouteRequest,res)).catch(next);
 
 journeyRouter.get("/:organizationId/:schoolId/journeys/overview", wrap(async (req,res) => {
   const organizationId = String(req.params.organizationId || "");
@@ -22,7 +26,7 @@ journeyRouter.get("/:organizationId/:schoolId/journeys/overview", wrap(async (re
     return res.status(403).json({ error: "Missing required permission: reports.read" });
   }
 
-  const data = await withTenantContext(prisma, { organizationId, schoolId, userId }, async (tx:any) => {
+  const data = await withTenantContext(prisma, { organizationId, schoolId, userId }, async (tx: Prisma.TransactionClient) => {
     const [
       applications, convertedApplications, enrolledStudents,
       attendanceSessions, submittedAttendanceSessions, attendanceMarks,

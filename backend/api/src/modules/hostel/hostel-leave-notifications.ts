@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 
 /**
  * Queue privacy-scoped hostel leave notifications.
  * IN_APP is persisted immediately. EMAIL is handed to the existing notification
  * outbox/worker; this helper never claims provider delivery.
  */
-export async function notifyHostelLeaveGuardians(tx:any,input:{
+export async function notifyHostelLeaveGuardians(tx:Prisma.TransactionClient,input:{
  organizationId:string;schoolId:string;leaveRequestId:string;studentId:string;
  eventType:string;title:string;body:string;createdBy:string;
 }) {
@@ -15,14 +16,15 @@ export async function notifyHostelLeaveGuardians(tx:any,input:{
   select:{guardianId:true,guardian:{select:{id:true,userId:true,email:true,emailVerifiedAt:true}}}
  });
  if(!links.length)return {guardians:0,inAppQueued:0,emailQueued:0,skipped:0};
- const guardianIds=[...new Set(links.map((x:any)=>x.guardianId))];
+ const guardianIds=[...new Set(links.map(x=>x.guardianId))];
  const invitations=await tx.parentInvitation.findMany({
   where:{organizationId:input.organizationId,schoolId:input.schoolId,guardianId:{in:guardianIds},status:"ACCEPTED",consentAcceptedAt:{not:null},consentWithdrawnAt:null},
   select:{guardianId:true,acceptedByUserId:true}
  });
- const accepted=new Set(invitations.map((x:any)=>`${x.guardianId}:${x.acceptedByUserId}`));
+ const accepted=new Set(invitations.map(x=>`${x.guardianId}:${x.acceptedByUserId}`));
  let inAppQueued=0,emailQueued=0,skipped=0;
  const now=new Date();
+ const eventId=input.eventType;
  for(const link of links){
   const guardian=link.guardian;
   const userId=guardian?.userId;

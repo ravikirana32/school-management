@@ -1,18 +1,22 @@
+import type { NextFunction, Request, Response } from "express";
 import { Router } from "express";
 import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../../lib/prisma.js";
+import { withoutUndefined } from "../../lib/without-undefined.js";
 import { authenticate } from "../auth/auth.middleware.js";
 import { withTenantContext } from "../auth/tenant-context.js";
 import { hasSchoolPermission } from "../auth/school-permissions.js";
 import { hasSchoolAdminAccess } from "../organizations/organization.authorization.js";
 import { hasActiveSchoolMembership } from "../schools/school-config.authorization.js";
-
+type RouteParams = { [key: string]: string; attendanceId: string; organizationId: string; requestId: string; schoolId: string; sessionId: string; studentId: string };
+type RouteRequest = Request<RouteParams>;
 export const attendanceRouter = Router();
+const asyncRoute = (fn: (req: RouteRequest,res: Response)=>Promise<unknown>) => (req: RouteRequest,res: Response,next: NextFunction)=>Promise.resolve(fn(req,res)).catch(next);
 attendanceRouter.use(authenticate);
-const asyncRoute = (fn: (req:any,res:any)=>Promise<unknown>) => (req:any,res:any,next:any)=>Promise.resolve(fn(req,res)).catch(next);
 const statusValues = ["PRESENT","ABSENT","LATE","HALF_DAY","EXCUSED","LEAVE"] as const;
-const dateOnly = z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).refine(v => {
+const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v => {
   const d = new Date(`${v}T00:00:00.000Z`); return !Number.isNaN(d.valueOf()) && d.toISOString().slice(0,10) === v;
 }, "Invalid calendar date");
 const sessionSchema = z.object({
@@ -25,7 +29,7 @@ const markSchema = z.object({
     arrivalTime:z.string().datetime().optional(), remarks:z.string().max(500).optional()
   })).min(1).max(200)
 });
-async function scope(req:any,res:any) {
+async function scope(req: RouteRequest,res: Response) {
   const organizationId=String(req.params.organizationId||""), schoolId=String(req.params.schoolId||""), userId=req.auth!.userId;
   if(!await hasActiveSchoolMembership(userId,organizationId,schoolId)){res.status(403).json({error:"Active school membership required"});return null;}
   return {organizationId,schoolId,userId};
@@ -75,7 +79,7 @@ attendanceRouter.post("/:organizationId/:schoolId/attendance/sessions",asyncRout
     if(!year||!grade)throw Object.assign(new Error("Academic year or grade does not belong to this school"),{status:400});
     const date=new Date(`${d.sessionDate}T00:00:00.000Z`);
     if(date<year.startsOn||date>year.endsOn)throw Object.assign(new Error("Attendance date is outside the academic year"),{status:400});
-    const session=await tx.attendanceSession.create({data:{organizationId:s.organizationId,schoolId:s.schoolId,academicYearId:d.academicYearId,gradeLevelId:d.gradeLevelId,sectionName:d.sectionName,sessionDate:date,createdBy:s.userId,updatedBy:s.userId}});
+    const session=await tx.attendanceSession.create({data:withoutUndefined({organizationId:s.organizationId,schoolId:s.schoolId,academicYearId:d.academicYearId,gradeLevelId:d.gradeLevelId,sectionName:d.sectionName,sessionDate:date,createdBy:s.userId,updatedBy:s.userId})});
     await tx.attendanceAuditEvent.create({data:{organizationId:s.organizationId,schoolId:s.schoolId,actorUserId:s.userId,eventType:"SESSION_CREATED",afterData:{sessionId:session.id,sessionDate:d.sessionDate,gradeLevelId:d.gradeLevelId,sectionName:d.sectionName}}});
     return session;
   });
@@ -118,12 +122,12 @@ attendanceRouter.get("/:organizationId/:schoolId/attendance/mobile-sync",asyncRo
     const batch=events.slice(0,limit);
     const changes=[];
     for(const event of batch){
-      let attendance:any=null,session:any=null;
+      let attendance:Prisma.StudentAttendanceGetPayload<object>|null=null,session:Prisma.AttendanceSessionGetPayload<object>|null=null;
       if(event.attendanceId){
         attendance=await tx.studentAttendance.findFirst({where:{id:event.attendanceId,organizationId:s.organizationId,schoolId:s.schoolId}});
         if(attendance)session=await tx.attendanceSession.findFirst({where:{id:attendance.sessionId,organizationId:s.organizationId,schoolId:s.schoolId}});
       }
-      const sessionId=typeof (event.afterData as any)?.sessionId==="string"?(event.afterData as any).sessionId:null;
+      const afterData=event.afterData;const sessionId=afterData&&typeof afterData==="object"&&!Array.isArray(afterData)&&typeof afterData.sessionId==="string"?afterData.sessionId:null;
       if(!session&&sessionId)session=await tx.attendanceSession.findFirst({where:{id:sessionId,organizationId:s.organizationId,schoolId:s.schoolId}});
       if(!session)continue;
       if(!await canMark(s.userId,s.organizationId,s.schoolId,session.gradeLevelId,session.sectionName||undefined,session.academicYearId,session.sessionDate))continue;
@@ -143,7 +147,7 @@ attendanceRouter.get("/:organizationId/:schoolId/attendance/sessions",asyncRoute
   const gradeLevelId=typeof req.query.gradeLevelId==="string"?req.query.gradeLevelId:undefined;
   const admin=await canManage(s.userId,s.organizationId,s.schoolId);
   const data=await withTenantContext(prisma,s,async tx=>{
-    let assignmentFilters:any[]=[];
+    let assignmentFilters:Prisma.AttendanceSessionWhereInput[]=[];
     if(!admin){
       if(!await hasSchoolPermission(s.userId,s.organizationId,s.schoolId,"attendance.mark"))return [];
       const staff=await tx.staffMember.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,userId:s.userId,status:"ACTIVE"},select:{id:true}});
@@ -196,14 +200,15 @@ attendanceRouter.post("/:organizationId/:schoolId/attendance/sessions/:sessionId
   const idempotencyKey=req.get("idempotency-key")||undefined;
   if(idempotencyKey&&(!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)))return res.status(400).json({error:"Invalid idempotency key"});
   const payloadHash=createHash("sha256").update(JSON.stringify({sessionId:req.params.sessionId,marks:parsed.data.marks})).digest("hex");
-  let result:any;
+  type MarkResult={notFound:true}|{items:unknown[];replayed:boolean};
+  let result:MarkResult;
   try {
     result=await withTenantContext(prisma,s,async tx=>{
       if(idempotencyKey){
         const previous=await tx.mobileMutationReceipt.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,userId:s.userId,idempotencyKey}});
         if(previous){
           if(previous.payloadHash!==payloadHash)throw Object.assign(new Error("Idempotency key was already used with a different payload"),{status:409});
-          return {items:previous.response as any[],replayed:true};
+          const responseItems=z.array(z.unknown()).parse(previous.response);return {items:responseItems,replayed:true};
         }
       }
       const session=await tx.attendanceSession.findFirst({where:{id:req.params.sessionId,organizationId:s.organizationId,schoolId:s.schoolId}});
@@ -221,14 +226,14 @@ attendanceRouter.post("/:organizationId/:schoolId/attendance/sessions/:sessionId
       if(enrollments.length!==studentIds.length || activeStudents.length!==studentIds.length)throw Object.assign(new Error("Every student must have an active enrollment in this session's academic year, grade and section"),{status:400});
       const existing=await tx.studentAttendance.findMany({where:{sessionId:session.id,studentId:{in:studentIds}},select:{studentId:true}});
       if(existing.length)throw Object.assign(new Error("Attendance already exists for one or more students; use a correction request"),{status:409});
-      const rows=[];
+      const rows:Prisma.StudentAttendanceGetPayload<object>[]=[];
       for(const mark of parsed.data.marks){
         const enrollment=enrollments.find(e=>e.studentId===mark.studentId)!;
-        const row=await tx.studentAttendance.create({data:{
+        const row=await tx.studentAttendance.create({data:withoutUndefined({
           organizationId:s.organizationId,schoolId:s.schoolId,sessionId:session.id,studentId:mark.studentId,
           enrollmentId:enrollment.id,status:mark.status,arrivalTime:mark.arrivalTime?new Date(mark.arrivalTime):undefined,
           remarks:mark.remarks,markedBy:s.userId,source:await canManage(s.userId,s.organizationId,s.schoolId)?"ADMIN":"TEACHER"
-        }});
+        })});
         rows.push(row);
         await tx.attendanceAuditEvent.create({data:{organizationId:s.organizationId,schoolId:s.schoolId,attendanceId:row.id,studentId:row.studentId,actorUserId:s.userId,eventType:"ATTENDANCE_MARKED",afterData:{status:row.status,source:row.source}}});
       }
@@ -238,10 +243,11 @@ attendanceRouter.post("/:organizationId/:schoolId/attendance/sessions/:sessionId
       }});
       return {items:rows,replayed:false};
     });
-  } catch(error:any) {
-    if(idempotencyKey&&error?.code==="P2002"){
+  } catch(error:unknown) {
+    const isUniqueConflict=typeof error==="object"&&error!==null&&"code" in error&&error.code==="P2002";
+    if(idempotencyKey&&isUniqueConflict){
       const previous=await withTenantContext(prisma,s,tx=>tx.mobileMutationReceipt.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,userId:s.userId,idempotencyKey}}));
-      if(previous&&previous.payloadHash===payloadHash)result={items:previous.response as any[],replayed:true};
+      if(previous&&previous.payloadHash===payloadHash)result={items:z.array(z.unknown()).parse(previous.response),replayed:true};
       else throw error;
     } else throw error;
   }
@@ -374,9 +380,10 @@ attendanceRouter.get("/:organizationId/:schoolId/attendance/students/:studentId/
     if(!staff)return [];
     const enrollments=await tx.studentEnrollment.findMany({where:{organizationId:s.organizationId,schoolId:s.schoolId,studentId:req.params.studentId,status:"ENROLLED"},select:{academicYearId:true,gradeLevelId:true,sectionName:true}});
     if(!enrollments.length)return [];
-    const assignmentScopes:any[]=[];
+    const assignmentScopes:Array<Pick<Prisma.AttendanceSessionWhereInput,"academicYearId"|"gradeLevelId"|"sectionName">>=[];
     const now=new Date();
     for(const enrollment of enrollments){
+      if(!enrollment.sectionName)continue;
       const assignment=await tx.teacherAssignment.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,staffMemberId:staff.id,academicYearId:enrollment.academicYearId,gradeLevelId:enrollment.gradeLevelId,sectionName:enrollment.sectionName,isActive:true,OR:[{startsOn:null},{startsOn:{lte:now}}],AND:[{OR:[{endsOn:null},{endsOn:{gte:now}}]}]},select:{id:true}});
       if(assignment)assignmentScopes.push(enrollment);
     }
@@ -413,9 +420,10 @@ attendanceRouter.get("/:organizationId/:schoolId/attendance/correction-requests"
   const s=await scope(req,res);if(!s)return;
   if(!await entitled(s.organizationId,s.schoolId))return res.status(402).json({error:"Attendance is not included in the active subscription"});
   if(!await canManage(s.userId,s.organizationId,s.schoolId))return res.status(403).json({error:"Attendance correction review permission required"});
-  const status=typeof req.query.status==="string"?req.query.status:"PENDING";
+  const statusFilter=z.enum(["PENDING","APPROVED","REJECTED"]).safeParse(typeof req.query.status==="string"?req.query.status:"PENDING");
+  if(!statusFilter.success)return res.status(400).json({error:"Invalid correction request status"});
   const data=await withTenantContext(prisma,s,tx=>tx.attendanceCorrectionRequest.findMany({
-    where:{organizationId:s.organizationId,schoolId:s.schoolId,status:status as any},
+    where:{organizationId:s.organizationId,schoolId:s.schoolId,status:statusFilter.data},
     orderBy:{createdAt:"asc"},take:100
   }));
   return res.json({data});
@@ -434,7 +442,7 @@ attendanceRouter.post("/:organizationId/:schoolId/attendance/correction-requests
     const now=new Date();
     const claimed=await tx.attendanceCorrectionRequest.updateMany({
       where:{id:request.id,organizationId:s.organizationId,schoolId:s.schoolId,status:"PENDING"},
-      data:{status:parsed.data.decision,reviewedBy:s.userId,reviewedAt:now,reviewNotes:parsed.data.reviewNotes}
+      data:withoutUndefined({status:parsed.data.decision,reviewedBy:s.userId,reviewedAt:now,reviewNotes:parsed.data.reviewNotes})
     });
     if(claimed.count!==1)throw Object.assign(new Error("Correction request was already reviewed by another administrator"),{status:409});
     const reviewed=await tx.attendanceCorrectionRequest.findFirst({where:{id:request.id,organizationId:s.organizationId,schoolId:s.schoolId}});

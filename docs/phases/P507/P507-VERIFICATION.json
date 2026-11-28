@@ -1,8 +1,8 @@
 {
   "phase": "P507",
   "title": "Environment & Configuration Stabilization",
-  "total": 29,
-  "passed": 29,
+  "total": 30,
+  "passed": 30,
   "failed": 0,
   "checks": [
     {
@@ -118,12 +118,16 @@
       "pass": true
     },
     {
-      "name": "master gap register mirrored byte-identically",
+      "name": "canonical master gap register exists under docs",
+      "pass": true
+    },
+    {
+      "name": "duplicate root master gap register is absent",
       "pass": true
     }
   ],
   "environmentKeyCounts": {
-    "development": 43,
+    "development": 41,
     "production": 28
   },
   "finding": "Static source/configuration verification only. Does not prove deployed environment, secret values, Docker runtime, or application builds."

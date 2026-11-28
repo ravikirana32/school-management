@@ -3934,6 +3934,7 @@ model LibraryBook {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   copies LibraryCopy[]
+  reservations LibraryReservation[]
   @@index([organizationId, schoolId, title])
   @@index([schoolId, isbn])
 }
@@ -4020,6 +4021,7 @@ model LibraryReservation {
   pickupExpiresAt DateTime?
   fulfilledAt DateTime?
   cancelledAt DateTime?
+  book LibraryBook @relation(fields:[bookId],references:[id],onDelete:Restrict)
   @@index([organizationId, schoolId, status, createdAt])
   @@index([bookId, status, createdAt])
   @@index([copyId, status])

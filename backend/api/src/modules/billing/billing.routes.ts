@@ -1,3 +1,4 @@
+import type { NextFunction, Request, Response } from "express";
 import { Router } from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma } from "../../lib/prisma.js";
@@ -9,13 +10,13 @@ import { priceForInterval } from "./billing.service.js";
 import { classifyPaymentWebhookReplay } from "./payment-webhook-idempotency.js";
 import { verifyPaymentWebhookSignature } from "./payment-webhook-signature.js";
 
+type RouteParams = { [key: string]: string; featureKey: string; organizationId: string; provider: string };
+type RouteRequest = Request<RouteParams>;
 export const billingRouter = Router();
 
-function asyncRoute(fn: (req: any, res: any) => Promise<unknown>) {
-  return (req: any, res: any, next: any) => Promise.resolve(fn(req, res)).catch(next);
+function asyncRoute(fn: (req: RouteRequest, res: Response) => Promise<unknown>) {
+  return (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req as RouteRequest, res)).catch(next);
 }
-function invoiceNo() { return `INV-${new Date().getUTCFullYear()}-${randomUUID().slice(0,8).toUpperCase()}`; }
-
 billingRouter.get("/plans", asyncRoute(async (_req, res) => {
   const plans = await prisma.subscriptionPlan.findMany({
     where: { isActive: true, isPublic: true },

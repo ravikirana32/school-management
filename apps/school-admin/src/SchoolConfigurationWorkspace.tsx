@@ -5,7 +5,17 @@ import { useSchoolAdminSession } from "./SchoolAdminSession";
 type ConfigTab = "profile" | "academic" | "calendar" | "working" | "policies";
 type Calendar = { id: string; name: string; isDefault: boolean; academicYearId?: string | null };
 type Day = { dayOfWeek: number; isWorkingDay: boolean; opensAt?: string; closesAt?: string; notes?: string };
-type EventRow = { id: string; title: string; eventType: string; startsAt: string; endsAt: string };
+type EventRow = { id: string; title: string; eventType: string; startsAt: string; endsAt: string; isAllDay?: boolean; isInstructionDay?: boolean; audience?: string };
+type AcademicYear = { id: string; name: string; code: string; startsOn: string; endsOn: string; isCurrent?: boolean };
+type AcademicTerm = { id: string; name: string; code: string; termType: string; sequence: number; startsOn: string; endsOn: string };
+type SchoolProfile = { legalName: string; displayName: string; schoolType: string; boardKey: string; affiliationNumber: string; addressLine1: string; addressLine2: string; locality: string; city: string; state: string; postalCode: string; countryCode: string; phone: string; email?: string; website?: string; primaryLanguage: string; timezone: string; currency: string; dateFormat: string; weekStartsOn: number };
+type AttendancePolicy = { lateAfterMinutes: number; allowHalfDay: boolean; requireReasonForAbsence: boolean };
+type GradingPolicy = { gradingScale: string; passingPercentage: number; decimalPlaces: number };
+type Campus = { id: string; name: string; campusCode: string; status: string; isMain: boolean };
+type CampusEffectiveConfig = { chain?: { name?: string; campusId?: string }[]; [key: string]: unknown };
+type AcademicYearImport = { name: string; code: string; startsOn: string; endsOn: string; terms: { name: string; code: string; termType: string; sequence: number; startsOn: string; endsOn: string }[] };
+type CalendarImportEvent = { title: string; eventType: string; startsAt: string; endsAt: string; isAllDay?: boolean; isInstructionDay?: boolean; audience?: string };
+type ConfigTransferPreview = Partial<SchoolProfile> & { days?: Day[]; attendance?: AttendancePolicy; grading?: GradingPolicy; academicYears?: AcademicYearImport[]; calendar?: { name: string; academicYearId?: string | null }; events?: CalendarImportEvent[] };
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const emptyProfile = { legalName: "", displayName: "", schoolType: "PRIVATE", boardKey: "CBSE", affiliationNumber: "", addressLine1: "", addressLine2: "", locality: "", city: "", state: "", postalCode: "", countryCode: "IN", phone: "", email: "", website: "", primaryLanguage: "en", timezone: "Asia/Kolkata", currency: "INR", dateFormat: "DD-MM-YYYY", weekStartsOn: 1 };
 const defaultDays: Day[] = weekdays.map((_, dayOfWeek) => ({ dayOfWeek, isWorkingDay: dayOfWeek >= 1 && dayOfWeek <= 5, opensAt: "08:00", closesAt: "15:00" }));
@@ -18,9 +28,9 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("Loading saved school configuration…");
-  const [profile, setProfile] = useState<any>(emptyProfile);
-  const [yearRows, setYearRows] = useState<any[]>([]);
-  const [termRows, setTermRows] = useState<any[]>([]);
+  const [profile, setProfile] = useState<SchoolProfile>(emptyProfile);
+  const [yearRows, setYearRows] = useState<AcademicYear[]>([]);
+  const [termRows, setTermRows] = useState<AcademicTerm[]>([]);
   const [selectedTermYear, setSelectedTermYear] = useState("");
   const [termName, setTermName] = useState("");
   const [termCode, setTermCode] = useState("");
@@ -43,28 +53,28 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
   const [eventEnd, setEventEnd] = useState("");
   const [allDay, setAllDay] = useState(true);
   const [days, setDays] = useState<Day[]>(defaultDays);
-  const [attendancePolicy, setAttendancePolicy] = useState({ lateAfterMinutes: 15, allowHalfDay: true, requireReasonForAbsence: false });
-  const [gradingPolicy, setGradingPolicy] = useState({ gradingScale: "PERCENTAGE", passingPercentage: 35, decimalPlaces: 0 });
+  const [attendancePolicy, setAttendancePolicy] = useState<AttendancePolicy>({ lateAfterMinutes: 15, allowHalfDay: true, requireReasonForAbsence: false });
+  const [gradingPolicy, setGradingPolicy] = useState<GradingPolicy>({ gradingScale: "PERCENTAGE", passingPercentage: 35, decimalPlaces: 0 });
   const [transferText, setTransferText] = useState("");
-  const [transferPreview, setTransferPreview] = useState<any>(null);
+  const [transferPreview, setTransferPreview] = useState<ConfigTransferPreview|null>(null);
   const [transferErrors, setTransferErrors] = useState<string[]>([]);
-  const [campusRows, setCampusRows] = useState<any[]>([]);
+  const [campusRows, setCampusRows] = useState<Campus[]>([]);
   const [selectedCampusId, setSelectedCampusId] = useState("");
-  const [campusEffectiveConfig, setCampusEffectiveConfig] = useState<any>(null);
+  const [campusEffectiveConfig, setCampusEffectiveConfig] = useState<CampusEffectiveConfig|null>(null);
   const [campusConfigLoading, setCampusConfigLoading] = useState(false);
   const [campusConfigError, setCampusConfigError] = useState("");
   const transferScope = (tab === "profile" || tab === "academic" || tab === "working" || tab === "policies" || tab === "calendar") ? tab as ConfigTransferTab : null;
-  const currentTransferData = transferScope === "profile" ? profile : transferScope === "academic" ? { academicYears: yearRows.map(year => ({ name: year.name, code: year.code, startsOn: String(year.startsOn).slice(0,10), endsOn: String(year.endsOn).slice(0,10), terms: [] })) } : transferScope === "working" ? { days } : transferScope === "policies" ? { attendance: attendancePolicy, grading: gradingPolicy } : transferScope === "calendar" ? null : null;
+  const currentTransferData: unknown = transferScope === "profile" ? profile : transferScope === "academic" ? { academicYears: yearRows.map(year => ({ name: year.name, code: year.code, startsOn: String(year.startsOn).slice(0,10), endsOn: String(year.endsOn).slice(0,10), terms: [] })) } : transferScope === "working" ? { days } : transferScope === "policies" ? { attendance: attendancePolicy, grading: gradingPolicy } : transferScope === "calendar" ? null : null;
   async function exportTransfer() {
     if (!transferScope) return;
     let exportData = currentTransferData;
     if (transferScope === "academic") {
       const academicYears = [];
       for (const year of yearRows) {
-        const terms = await read(`/academic-years/${encodeURIComponent(year.id)}/terms`);
+        const terms = await read(`/academic-years/${encodeURIComponent(year.id)}/terms`) as AcademicTerm[];
         academicYears.push({
           name: year.name, code: year.code, startsOn: String(year.startsOn).slice(0, 10), endsOn: String(year.endsOn).slice(0, 10),
-          terms: terms.map((term: any) => ({
+          terms: terms.map(term => ({
             name: term.name, code: term.code, termType: term.termType, sequence: term.sequence,
             startsOn: String(term.startsOn).slice(0, 10), endsOn: String(term.endsOn).slice(0, 10),
           })),
@@ -75,8 +85,8 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
     if (transferScope === "calendar") {
       if (!calendarId) { setMessage("Select a calendar before exporting."); return; }
       const selectedCalendar = calendars.find(row => row.id === calendarId);
-      const calendarEvents = await read(`/calendars/${encodeURIComponent(calendarId)}/events`);
-      exportData = { calendar: { name: selectedCalendar?.name ?? "Imported calendar", academicYearId: selectedCalendar?.academicYearId ?? null }, events: (calendarEvents ?? []).map((event: any) => ({ title: event.title, eventType: event.eventType, startsAt: event.startsAt, endsAt: event.endsAt, isAllDay: event.isAllDay ?? false, isInstructionDay: event.isInstructionDay ?? false, audience: event.audience ?? "ALL" })) };
+      const calendarEvents = await read(`/calendars/${encodeURIComponent(calendarId)}/events`) as EventRow[];
+      exportData = { calendar: { name: selectedCalendar?.name ?? "Imported calendar", academicYearId: selectedCalendar?.academicYearId ?? null }, events: (calendarEvents ?? []).map(event => ({ title: event.title, eventType: event.eventType, startsAt: event.startsAt, endsAt: event.endsAt, isAllDay: event.isAllDay ?? false, isInstructionDay: event.isInstructionDay ?? false, audience: event.audience ?? "ALL" })) };
     }
     const doc = createConfigTransfer(transferScope, exportData);
     const blob = new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" });
@@ -85,7 +95,7 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
   }
   function previewTransfer() {
     setTransferPreview(null);
-    try { const result = validateConfigTransfer(JSON.parse(transferText), transferScope as ConfigTransferTab); const errors = [...result.errors]; if (transferScope === "academic" && result.valid) { const existingCodes = new Set(yearRows.map(y => String(y.code).trim().toLowerCase())); for (const year of result.data.academicYears) if (existingCodes.has(String(year.code).trim().toLowerCase())) errors.push(`Academic year code ${year.code} already exists in this school.`); } setTransferErrors(errors); if (result.valid && errors.length === 0) setTransferPreview(result.data); }
+    try { const result = validateConfigTransfer(JSON.parse(transferText), transferScope as ConfigTransferTab); const data = result.data as ConfigTransferPreview; const errors = [...result.errors]; if (transferScope === "academic" && result.valid) { const existingCodes = new Set(yearRows.map(y => String(y.code).trim().toLowerCase())); for (const year of data.academicYears ?? []) if (existingCodes.has(String(year.code).trim().toLowerCase())) errors.push(`Academic year code ${year.code} already exists in this school.`); } setTransferErrors(errors); if (result.valid && errors.length === 0) setTransferPreview(data); }
     catch { setTransferErrors(["Invalid JSON. Please paste a valid configuration transfer file."]); }
   }
   async function applyTransfer() {
@@ -96,8 +106,8 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || payload.message || `Import failed (${response.status})`);
       const result = payload.data || {};
-      if (transferScope === "profile") setProfile(transferPreview);
-      else if (transferScope === "working") setDays(transferPreview.days);
+      if (transferScope === "profile") setProfile(transferPreview as SchoolProfile);
+      else if (transferScope === "working") setDays(transferPreview.days ?? defaultDays);
       else if (transferScope === "policies") { setAttendancePolicy(transferPreview.attendance || attendancePolicy); setGradingPolicy(transferPreview.grading || gradingPolicy); }
       else if (transferScope === "academic") await reloadAcademicYears();
       else if (transferScope === "calendar") await load();
@@ -127,7 +137,7 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
       if (tab === "profile") {
         const result = await read("/profile");
         const saved = result ?? {};
-        setProfile(Object.fromEntries(Object.keys(emptyProfile).map(key => [key, saved[key] ?? (emptyProfile as any)[key]])));
+        setProfile(Object.fromEntries(Object.keys(emptyProfile).map(key => { const profileKey = key as keyof SchoolProfile; return [key, saved[profileKey] ?? emptyProfile[profileKey]]; })) as SchoolProfile);
       } else if (tab === "academic") {
         setYearRows(await read("/academic-years"));
       } else if (tab === "calendar") {
@@ -141,7 +151,7 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
         const rows = await read("/working-days") as Day[];
         setDays(rows.length ? defaultDays.map(day => { const saved = rows.find(row => row.dayOfWeek === day.dayOfWeek); return saved ? { dayOfWeek: saved.dayOfWeek, isWorkingDay: saved.isWorkingDay, opensAt: saved.opensAt, closesAt: saved.closesAt, notes: saved.notes } : day; }) : defaultDays);
       } else if (tab === "policies") {
-        const rows = await read("/policies") as { policyKey: string; value: any }[];
+        const rows = await read("/policies") as { policyKey: string; value: AttendancePolicy | GradingPolicy }[];
         const attendance = rows.find(row => row.policyKey === "attendance")?.value;
         const grading = rows.find(row => row.policyKey === "grading")?.value;
         if (attendance) setAttendancePolicy({ lateAfterMinutes: 15, allowHalfDay: true, requireReasonForAbsence: false, ...attendance });
@@ -157,7 +167,7 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
   useEffect(() => {
     if (!token || !org || !school) return;
     let cancelled = false;
-    void read("/campus-registry").then((rows: any[]) => {
+    void read("/campus-registry").then((rows: Campus[]) => {
       if (cancelled) return;
       const active = (rows ?? []).filter(row => row.status === "ACTIVE");
       setCampusRows(active);
@@ -176,6 +186,7 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
     }).finally(() => { if (!cancelled) setCampusConfigLoading(false); });
     return () => { cancelled = true; };
   }, [selectedCampusId, read]);
+  function updateProfile<K extends keyof SchoolProfile>(key: K, value: SchoolProfile[K]) { setProfile(old => ({ ...old, [key]: value })); }
   useEffect(() => {
     if (tab !== "academic" || !selectedTermYear) { setTermRows([]); return; }
     let cancelled = false;
@@ -204,18 +215,18 @@ export function SchoolConfigurationWorkspace({ tab }: { tab: ConfigTab }) {
       <div className="form-grid"><label>Campus<select value={selectedCampusId} onChange={event => setSelectedCampusId(event.target.value)}><option value="">Select campus</option>{campusRows.map(row => <option key={row.id} value={row.id}>{row.name} ({row.campusCode}){row.isMain ? " — Main campus" : ""}</option>)}</select></label></div>
       {campusConfigLoading && <p role="status">Loading effective campus configuration…</p>}
       {campusConfigError && <p className="error" role="alert">{campusConfigError}</p>}
-      {campusEffectiveConfig && <div className="empty-row"><strong>Resolved inheritance:</strong> {Array.isArray(campusEffectiveConfig.chain) ? campusEffectiveConfig.chain.map((row: any) => row.name ?? row.campusId ?? String(row)).join(" → ") : "Available"}<pre style={{whiteSpace:"pre-wrap",maxHeight:300,overflow:"auto"}}>{JSON.stringify(campusEffectiveConfig,null,2)}</pre></div>}
+      {campusEffectiveConfig && <div className="empty-row"><strong>Resolved inheritance:</strong> {Array.isArray(campusEffectiveConfig.chain) ? campusEffectiveConfig.chain.map(row => row.name ?? row.campusId ?? String(row)).join(" → ") : "Available"}<pre style={{whiteSpace:"pre-wrap",maxHeight:300,overflow:"auto"}}>{JSON.stringify(campusEffectiveConfig,null,2)}</pre></div>}
     </section>
     <div className="form-actions"><span>{loading ? "Loading…" : message}</span><button type="button" disabled={loading || busy} onClick={() => void load()}>Reload from server</button></div>
     {transferScope && <section className="subsection config-transfer"><h3>Configuration transfer (JSON)</h3><p className="helper">Export the current {transferScope} settings or import a file for validation and preview. Import is scope-limited to the active tab. Imports are validated and applied in a single server-side database transaction for the selected scope. If validation or a database write fails, the transaction rolls back all changes in that scope.</p><div className="form-actions"><button type="button" disabled={loading || busy} onClick={() => void exportTransfer()}>Export current settings</button></div><textarea rows={7} value={transferText} onChange={e => { setTransferText(e.target.value); setTransferPreview(null); setTransferErrors([]); }} placeholder="Paste the exported JSON configuration here…" style={{width:"100%",marginTop:12,fontFamily:"monospace"}} /><div className="form-actions"><button type="button" disabled={loading || busy || !transferText.trim()} onClick={previewTransfer}>Validate & preview import</button></div>{transferErrors.length > 0 && <ul className="error">{transferErrors.map((err,i) => <li key={i}>{err}</li>)}</ul>}{transferPreview && <><div className="empty-row"><strong>Preview valid.</strong> {transferScope === "academic" ? "This will create new academic years and their terms. Existing records will not be modified." : transferScope === "calendar" ? "This will create a new calendar and its events. Existing calendars will not be modified." : `This will replace the active ${transferScope} configuration scope.`} Review before applying.<pre style={{whiteSpace:"pre-wrap",maxHeight:260,overflow:"auto"}}>{JSON.stringify(transferPreview,null,2)}</pre></div><div className="form-actions"><button type="button" disabled={busy || loading || !session.can((transferScope === "academic" || transferScope === "calendar") ? "academics.manage" : "school.settings.manage")} onClick={() => void applyTransfer()}>Apply validated import</button></div></>}</section>}
     {tab === "profile" && <form onSubmit={event => void submit(event, async () => { const payload = { ...profile }; if (!payload.email) delete payload.email; if (!payload.website) delete payload.website; await write("/profile", "PUT", payload); })}>
       <h2>School identity</h2><p className="helper">Changes are saved to the selected school profile.</p>
       <div className="form-grid">
-        {([ ["displayName", "Display name"], ["legalName", "Legal name"], ["affiliationNumber", "Affiliation number"], ["addressLine1", "Address line 1"], ["addressLine2", "Address line 2"], ["locality", "Locality"], ["city", "City"], ["state", "State"], ["postalCode", "Postal code"], ["countryCode", "Country code"], ["phone", "Phone"], ["email", "Email"], ["website", "Website"], ["primaryLanguage", "Primary language"], ["timezone", "Timezone"], ["currency", "Currency"] ] as const).map(([key, label]) => <label key={key}>{label}<input value={profile[key] ?? ""} onChange={e => setProfile((old: any) => ({ ...old, [key]: e.target.value }))} required={key === "displayName"} /></label>)}
-        <label>School type<select value={profile.schoolType ?? "PRIVATE"} onChange={e => setProfile((old: any) => ({ ...old, schoolType: e.target.value }))}>{["PUBLIC", "PRIVATE", "AIDED", "INTERNATIONAL", "OTHER"].map(v => <option key={v}>{v}</option>)}</select></label>
-        <label>Board key<input value={profile.boardKey ?? ""} onChange={e => setProfile((old: any) => ({ ...old, boardKey: e.target.value }))} /></label>
-        <label>Date format<select value={profile.dateFormat ?? "DD-MM-YYYY"} onChange={e => setProfile((old: any) => ({ ...old, dateFormat: e.target.value }))}>{["DD-MM-YYYY", "MM-DD-YYYY", "YYYY-MM-DD"].map(v => <option key={v}>{v}</option>)}</select></label>
-        <label>Week starts on<select value={profile.weekStartsOn ?? 1} onChange={e => setProfile((old: any) => ({ ...old, weekStartsOn: Number(e.target.value) }))}>{weekdays.map((v, i) => <option key={v} value={i}>{v}</option>)}</select></label>
+        {([ ["displayName", "Display name"], ["legalName", "Legal name"], ["affiliationNumber", "Affiliation number"], ["addressLine1", "Address line 1"], ["addressLine2", "Address line 2"], ["locality", "Locality"], ["city", "City"], ["state", "State"], ["postalCode", "Postal code"], ["countryCode", "Country code"], ["phone", "Phone"], ["email", "Email"], ["website", "Website"], ["primaryLanguage", "Primary language"], ["timezone", "Timezone"], ["currency", "Currency"] ] as const).map(([key, label]) => <label key={key}>{label}<input value={profile[key] ?? ""} onChange={e => updateProfile(key, e.target.value)} required={key === "displayName"} /></label>)}
+        <label>School type<select value={profile.schoolType ?? "PRIVATE"} onChange={e => updateProfile("schoolType", e.target.value)}>{["PUBLIC", "PRIVATE", "AIDED", "INTERNATIONAL", "OTHER"].map(v => <option key={v}>{v}</option>)}</select></label>
+        <label>Board key<input value={profile.boardKey ?? ""} onChange={e => updateProfile("boardKey", e.target.value)} /></label>
+        <label>Date format<select value={profile.dateFormat ?? "DD-MM-YYYY"} onChange={e => updateProfile("dateFormat", e.target.value)}>{["DD-MM-YYYY", "MM-DD-YYYY", "YYYY-MM-DD"].map(v => <option key={v}>{v}</option>)}</select></label>
+        <label>Week starts on<select value={profile.weekStartsOn ?? 1} onChange={e => updateProfile("weekStartsOn", Number(e.target.value))}>{weekdays.map((v, i) => <option key={v} value={i}>{v}</option>)}</select></label>
       </div><div className="form-actions"><button disabled={busy || loading || !session.can("school.settings.manage")}>Save school profile</button></div>
     </form>}
     {tab === "academic" && <form onSubmit={event => void submit(event, async () => { const created = await write("/academic-years", "POST", { name: yearName, code: yearCode, startsOn: yearStart, endsOn: yearEnd, makeCurrent }); setYearRows(old => [...old, created]); await reloadAcademicYears(); setYearName(""); setYearCode(""); })}>

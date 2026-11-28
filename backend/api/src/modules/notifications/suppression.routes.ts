@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request, type Response, type NextFunction, type RequestHandler } from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { env } from "../../config/env.js";
@@ -14,8 +14,9 @@ import { consumeNotificationRateLimit } from "./notification-webhook-rate-limit.
 
 export const notificationSuppressionRouter = Router();
 notificationSuppressionRouter.use(authenticate);
-const wrap=(fn:(req:any,res:any)=>Promise<any>)=>(req:any,res:any,next:any)=>Promise.resolve(fn(req,res)).catch(next);
-async function scope(req:any,res:any){const organizationId=String(req.params.organizationId||""),schoolId=String(req.params.schoolId||""),userId=req.auth!.userId;if(!await hasActiveSchoolMembership(userId,organizationId,schoolId)){res.status(403).json({error:"Active school membership required"});return null;}if(!await hasSchoolPermission(userId,organizationId,schoolId,"school.settings.manage")){res.status(403).json({error:"Missing required permission: school.settings.manage"});return null;}return {organizationId,schoolId,userId};}
+const wrap=(fn:(req:Request,res:Response)=>Promise<unknown>):RequestHandler=>(req,res,next:NextFunction)=>{void Promise.resolve(fn(req,res)).catch(next);};
+const routeParam=(req:Request,name:string):string=>String(req.params[name]??"");
+async function scope(req:Request,res:Response){const organizationId=String(req.params.organizationId||""),schoolId=String(req.params.schoolId||""),userId=req.auth!.userId;if(!await hasActiveSchoolMembership(userId,organizationId,schoolId)){res.status(403).json({error:"Active school membership required"});return null;}if(!await hasSchoolPermission(userId,organizationId,schoolId,"school.settings.manage")){res.status(403).json({error:"Missing required permission: school.settings.manage"});return null;}return {organizationId,schoolId,userId};}
 const emailBody=z.object({email:z.string().trim().email().max(254),reason:z.enum(["BOUNCE","COMPLAINT","MANUAL","PROVIDER_POLICY"]),sourceEventId:z.string().max(200).optional()});
 notificationSuppressionRouter.get("/:organizationId/:schoolId/notification-suppressions",wrap(async(req,res)=>{
   const s=await scope(req,res);if(!s)return;
@@ -31,7 +32,7 @@ notificationSuppressionRouter.get("/:organizationId/:schoolId/notification-suppr
     const events=await tx.notificationEmailSuppressionAudit.findMany({where:{organizationId:s.organizationId,schoolId:s.schoolId,suppressionId:{in:suppressions.map(row=>row.id)}},orderBy:{createdAt:"asc"},take:Math.min(limit*3,300),select:{id:true,suppressionId:true,action:true,reason:true,createdAt:true}});
     const byId=new Map<string,typeof events>();for(const event of events){const list=byId.get(event.suppressionId)||[];list.push(event);byId.set(event.suppressionId,list);}
     const rows=suppressions.map(row=>({...row,auditEvents:byId.get(row.id)||[]}));
-    return {rows,hasMore,nextCursor:hasMore?suppressions[suppressions.length-1].id:null};
+    return {rows,hasMore,nextCursor:hasMore?(suppressions.at(-1)?.id??null):null};
   });
   if("invalidCursor" in result)return res.status(400).json({error:"Invalid suppression cursor"});
   return res.json({data:result.rows,pagination:{limit,hasMore:result.hasMore,nextCursor:result.nextCursor}});
@@ -47,5 +48,55 @@ notificationSuppressionRouter.get("/:organizationId/:schoolId/notification-suppr
   });
   return res.json({data:{currentVersion:env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_VERSION,previousVersion:env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_VERSION??null,...health}});
 }));
-notificationSuppressionRouter.post("/:organizationId/:schoolId/notification-suppressions",wrap(async(req,res)=>{const s=await scope(req,res);if(!s)return;let rate: Awaited<ReturnType<typeof consumeNotificationRateLimit>>;try{rate=await consumeNotificationRateLimit("suppression-create",`${s.organizationId}:${s.schoolId}:${s.userId}`,20,60_000);}catch{return res.status(503).json({error:"Notification service temporarily unavailable"});}if(!rate.allowed){res.setHeader("Retry-After",String(rate.retryAfterSeconds));return res.status(429).json({error:"Suppression change rate limit exceeded"});}const parsed=emailBody.safeParse(req.body);if(!parsed.success)return res.status(400).json({error:"Invalid suppression request",details:parsed.error.flatten()});let hashKeys: SuppressionHashKey[];try{hashKeys=getSuppressionHashKeys({currentSecret:env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_SECRET,currentVersion:env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_VERSION,previousSecret:env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_SECRET,previousVersion:env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_VERSION,legacySecret:env.NOTIFICATION_SUPPRESSION_HASH_SECRET});}catch{return res.status(503).json({error:"Suppression hashing is not configured"});}const hashes=computeSuppressionHashAliases(parsed.data.email,hashKeys);const currentHash=hashes[0];let row;try{row=await withTenantContext(prisma,s,async tx=>{const currentAlias=await tx.notificationEmailSuppressionHashAlias.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE",OR:hashes.map(hash=>({hashVersion:hash.hashVersion,emailHash:hash.emailHash}))},select:{suppressionId:true}});if(currentAlias){const current=await tx.notificationEmailSuppression.findFirst({where:{id:currentAlias.suppressionId,organizationId:s.organizationId,schoolId:s.schoolId}});if(current){await tx.notificationEmailSuppressionHashAlias.createMany({data:hashes.map(hash=>({id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,suppressionId:current.id,hashVersion:hash.hashVersion,emailHash:hash.emailHash,status:"ACTIVE"})),skipDuplicates:true});return current;}}const created=await tx.notificationEmailSuppression.create({data:{id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,emailHash:currentHash.emailHash,hashVersion:currentHash.hashVersion,reason:parsed.data.reason,sourceEventId:parsed.data.sourceEventId,createdBy:s.userId}});await tx.notificationEmailSuppressionHashAlias.createMany({data:hashes.map(hash=>({id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,suppressionId:created.id,hashVersion:hash.hashVersion,emailHash:hash.emailHash,status:"ACTIVE"}))});await tx.notificationEmailSuppressionAudit.create({data:{id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,suppressionId:created.id,actorUserId:s.userId,action:"CREATED",reason:parsed.data.reason}});return created;});}catch(error){if(typeof error==="object"&&error!==null&&"code" in error&&(error as {code?:string}).code==="P2002"){row=await withTenantContext(prisma,s,async tx=>{const alias=await tx.notificationEmailSuppressionHashAlias.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE",OR:hashes.map(hash=>({hashVersion:hash.hashVersion,emailHash:hash.emailHash}))},select:{suppressionId:true}});return alias?tx.notificationEmailSuppression.findFirst({where:{id:alias.suppressionId,organizationId:s.organizationId,schoolId:s.schoolId}}):null;});}else throw error;}if(!row)return res.status(409).json({error:"Suppression changed concurrently; retry"});return res.status(201).json({data:{id:row.id,reason:row.reason,status:row.status,createdAt:row.createdAt}});}));
-notificationSuppressionRouter.post("/:organizationId/:schoolId/notification-suppressions/:suppressionId/release",wrap(async(req,res)=>{const s=await scope(req,res);if(!s)return;let rate: Awaited<ReturnType<typeof consumeNotificationRateLimit>>;try{rate=await consumeNotificationRateLimit("suppression-release",`${s.organizationId}:${s.schoolId}:${s.userId}`,20,60_000);}catch{return res.status(503).json({error:"Notification service temporarily unavailable"});}if(!rate.allowed){res.setHeader("Retry-After",String(rate.retryAfterSeconds));return res.status(429).json({error:"Suppression change rate limit exceeded"});}const parsed=z.object({reason:z.string().trim().min(8).max(500)}).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:"A release reason of 8–500 characters is required"});const row=await withTenantContext(prisma,s,async tx=>{const existing=await tx.notificationEmailSuppression.findFirst({where:{id:req.params.suppressionId,organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE"},select:{id:true}});if(!existing)return null;const releasedAt=new Date();const updated=await tx.notificationEmailSuppression.updateMany({where:{id:existing.id,organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE"},data:{status:"RELEASED",releasedBy:s.userId,releasedAt,releaseReason:parsed.data.reason}});if(updated.count!==1)return null;await tx.notificationEmailSuppressionHashAlias.updateMany({where:{suppressionId:existing.id,organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE"},data:{status:"RELEASED",releasedAt}});await tx.notificationEmailSuppressionAudit.create({data:{id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,suppressionId:existing.id,actorUserId:s.userId,action:"RELEASED",reason:parsed.data.reason}});return {id:existing.id,status:"RELEASED",releasedAt};});if(!row)return res.status(404).json({error:"Active suppression not found"});return res.json({data:{id:row.id,status:row.status,releasedAt:row.releasedAt}});}));
+notificationSuppressionRouter.post("/:organizationId/:schoolId/notification-suppressions",wrap(async(req,res)=>{
+  const s=await scope(req,res);if(!s)return;
+  let rate: Awaited<ReturnType<typeof consumeNotificationRateLimit>>;
+  try{rate=await consumeNotificationRateLimit("suppression-create",`${s.organizationId}:${s.schoolId}:${s.userId}`,20,60_000);}
+  catch{return res.status(503).json({error:"Notification service temporarily unavailable"});}
+  if(!rate.allowed){res.setHeader("Retry-After",String(rate.retryAfterSeconds));return res.status(429).json({error:"Suppression change rate limit exceeded"});}
+  const parsed=emailBody.safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Invalid suppression request",details:parsed.error.flatten()});
+  let hashKeys: SuppressionHashKey[];
+  try{
+    hashKeys=getSuppressionHashKeys({
+      currentVersion:env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_VERSION,
+      ...(env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_SECRET?{currentSecret:env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_SECRET}:{}),
+      ...(env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_SECRET?{previousSecret:env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_SECRET}:{}),
+      ...(env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_VERSION?{previousVersion:env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_VERSION}:{}),
+      ...(env.NOTIFICATION_SUPPRESSION_HASH_SECRET?{legacySecret:env.NOTIFICATION_SUPPRESSION_HASH_SECRET}:{})
+    });
+  }catch{return res.status(503).json({error:"Suppression hashing is not configured"});}
+  const hashes=computeSuppressionHashAliases(parsed.data.email,hashKeys);
+  const currentHash=hashes[0];
+  if(!currentHash)return res.status(503).json({error:"Suppression hashing is not configured"});
+  let row;
+  try{
+    row=await withTenantContext(prisma,s,async tx=>{
+      const currentAlias=await tx.notificationEmailSuppressionHashAlias.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE",OR:hashes.map(hash=>({hashVersion:hash.hashVersion,emailHash:hash.emailHash}))},select:{suppressionId:true}});
+      if(currentAlias){
+        const current=await tx.notificationEmailSuppression.findFirst({where:{id:currentAlias.suppressionId,organizationId:s.organizationId,schoolId:s.schoolId}});
+        if(current){
+          await tx.notificationEmailSuppressionHashAlias.createMany({data:hashes.map(hash=>({id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,suppressionId:current.id,hashVersion:hash.hashVersion,emailHash:hash.emailHash,status:"ACTIVE"})),skipDuplicates:true});
+          return current;
+        }
+      }
+      const created=await tx.notificationEmailSuppression.create({data:{
+        id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,emailHash:currentHash.emailHash,hashVersion:currentHash.hashVersion,
+        reason:parsed.data.reason,...(parsed.data.sourceEventId!==undefined?{sourceEventId:parsed.data.sourceEventId}:{}),createdBy:s.userId
+      }});
+      await tx.notificationEmailSuppressionHashAlias.createMany({data:hashes.map(hash=>({id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,suppressionId:created.id,hashVersion:hash.hashVersion,emailHash:hash.emailHash,status:"ACTIVE"}))});
+      await tx.notificationEmailSuppressionAudit.create({data:{id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,suppressionId:created.id,actorUserId:s.userId,action:"CREATED",reason:parsed.data.reason}});
+      return created;
+    });
+  }catch(error){
+    if(typeof error==="object"&&error!==null&&"code" in error&&(error as {code?:string}).code==="P2002"){
+      row=await withTenantContext(prisma,s,async tx=>{
+        const alias=await tx.notificationEmailSuppressionHashAlias.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE",OR:hashes.map(hash=>({hashVersion:hash.hashVersion,emailHash:hash.emailHash}))},select:{suppressionId:true}});
+        return alias?tx.notificationEmailSuppression.findFirst({where:{id:alias.suppressionId,organizationId:s.organizationId,schoolId:s.schoolId}}):null;
+      });
+    }else throw error;
+  }
+  if(!row)return res.status(409).json({error:"Suppression changed concurrently; retry"});
+  return res.status(201).json({data:{id:row.id,reason:row.reason,status:row.status,createdAt:row.createdAt}});
+}));
+notificationSuppressionRouter.post("/:organizationId/:schoolId/notification-suppressions/:suppressionId/release",wrap(async(req,res)=>{const s=await scope(req,res);if(!s)return;let rate: Awaited<ReturnType<typeof consumeNotificationRateLimit>>;try{rate=await consumeNotificationRateLimit("suppression-release",`${s.organizationId}:${s.schoolId}:${s.userId}`,20,60_000);}catch{return res.status(503).json({error:"Notification service temporarily unavailable"});}if(!rate.allowed){res.setHeader("Retry-After",String(rate.retryAfterSeconds));return res.status(429).json({error:"Suppression change rate limit exceeded"});}const parsed=z.object({reason:z.string().trim().min(8).max(500)}).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:"A release reason of 8–500 characters is required"});const row=await withTenantContext(prisma,s,async tx=>{const existing=await tx.notificationEmailSuppression.findFirst({where:{id:routeParam(req,"suppressionId"),organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE"},select:{id:true}});if(!existing)return null;const releasedAt=new Date();const updated=await tx.notificationEmailSuppression.updateMany({where:{id:existing.id,organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE"},data:{status:"RELEASED",releasedBy:s.userId,releasedAt,releaseReason:parsed.data.reason}});if(updated.count!==1)return null;await tx.notificationEmailSuppressionHashAlias.updateMany({where:{suppressionId:existing.id,organizationId:s.organizationId,schoolId:s.schoolId,status:"ACTIVE"},data:{status:"RELEASED",releasedAt}});await tx.notificationEmailSuppressionAudit.create({data:{id:randomUUID(),organizationId:s.organizationId,schoolId:s.schoolId,suppressionId:existing.id,actorUserId:s.userId,action:"RELEASED",reason:parsed.data.reason}});return {id:existing.id,status:"RELEASED",releasedAt};});if(!row)return res.status(404).json({error:"Active suppression not found"});return res.json({data:{id:row.id,status:row.status,releasedAt:row.releasedAt}});}));

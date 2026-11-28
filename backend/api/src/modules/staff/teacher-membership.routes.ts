@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { prisma } from "../../lib/prisma.js";
 import { authenticate } from "../auth/auth.middleware.js";
 import { withIdentityContext, withTenantContext } from "../auth/tenant-context.js";
@@ -7,7 +7,7 @@ import { withIdentityContext, withTenantContext } from "../auth/tenant-context.j
 export const teacherMembershipRouter = Router();
 teacherMembershipRouter.use(authenticate);
 
-teacherMembershipRouter.get("/teacher/me/schools", async (req, res, next) => {
+teacherMembershipRouter.get("/teacher/me/schools", async (req: Request, res, next) => {
   try {
     const userId = req.auth!.userId;
     const memberships = await withIdentityContext(prisma, userId, tx => tx.schoolMembership.findMany({

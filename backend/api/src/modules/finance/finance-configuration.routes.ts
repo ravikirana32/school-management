@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
+import type { NextFunction, Request, Response } from "express";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../../lib/prisma.js";
 import { authenticate } from "../auth/auth.middleware.js";
@@ -7,6 +9,9 @@ import { withTenantContext } from "../auth/tenant-context.js";
 import { hasSchoolPermission } from "../auth/school-permissions.js";
 import { hasActiveSchoolMembership } from "../schools/school-config.authorization.js";
 
+type RouteParams = { [key: string]: string; organizationId: string; schoolId: string };
+type RouteRequest = Request<RouteParams>;
+type FinanceConfigurationRow = { configuration: Prisma.JsonValue; version: number; updatedAt: Date };
 export const financeConfigurationRouter = Router();
 financeConfigurationRouter.use(authenticate);
 export const financeConfigurationDefaults = {
@@ -45,18 +50,18 @@ const configurationSchema = z.object({
     if (new Set(codes).size !== codes.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `Duplicate ${key} code` });
   }
 });
-function route(fn: (req: any, res: any) => Promise<any>) { return (req: any, res: any, next: any) => Promise.resolve(fn(req, res)).catch(next); }
-async function scope(req: any, res: any) {
+function route(fn: (req: RouteRequest, res: Response) => Promise<unknown>) { return (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req as RouteRequest, res)).catch(next); }
+async function scope(req: RouteRequest, res: Response) {
   const organizationId = String(req.params.organizationId || "");
   const schoolId = String(req.params.schoolId || "");
   const userId = req.auth!.userId;
   if (!await hasActiveSchoolMembership(userId, organizationId, schoolId)) { res.status(403).json({ error: "Active school membership required" }); return null; }
   return { organizationId, schoolId, userId };
 }
-async function allowed(s: any, res: any, permission: string) { if (!await hasSchoolPermission(s.userId, s.organizationId, s.schoolId, permission)) { res.status(403).json({ error: `Missing required school permission: ${permission}` }); return false; } return true; }
+async function allowed(s: {organizationId:string;schoolId:string;userId:string}, res: Response, permission: string) { if (!await hasSchoolPermission(s.userId, s.organizationId, s.schoolId, permission)) { res.status(403).json({ error: `Missing required school permission: ${permission}` }); return false; } return true; }
 financeConfigurationRouter.get("/:organizationId/:schoolId/configuration", route(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await allowed(s, res, "fees.read"))) return;
-  const rows = await withTenantContext(prisma, s, tx => tx.$queryRaw<any[]>`SELECT "configuration", "version", "updatedAt" FROM "SchoolFinanceConfiguration" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId} LIMIT 1`);
+  const rows = await withTenantContext(prisma, s, tx => tx.$queryRaw<FinanceConfigurationRow[]>`SELECT "configuration", "version", "updatedAt" FROM "SchoolFinanceConfiguration" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId} LIMIT 1`);
   return res.json({ data: rows[0] ?? { configuration: financeConfigurationDefaults, version: 0, updatedAt: null } });
 }));
 financeConfigurationRouter.put("/:organizationId/:schoolId/configuration", route(async (req, res) => {
@@ -64,12 +69,12 @@ financeConfigurationRouter.put("/:organizationId/:schoolId/configuration", route
   const parsed = configurationSchema.safeParse(req.body); if (!parsed.success) return res.status(400).json({ error: "Invalid finance configuration", details: parsed.error.flatten() });
   const json = JSON.stringify(parsed.data);
   const outcome = await withTenantContext(prisma, s, async tx => {
-    const rows = await tx.$queryRaw<any[]>`INSERT INTO "SchoolFinanceConfiguration"("id", "organizationId", "schoolId", "configuration", "version", "updatedBy")
+    const rows = await tx.$queryRaw<FinanceConfigurationRow[]>`INSERT INTO "SchoolFinanceConfiguration"("id", "organizationId", "schoolId", "configuration", "version", "updatedBy")
       VALUES (${`sfc_${s.schoolId}`}, ${s.organizationId}, ${s.schoolId}, ${json}::jsonb, 1, ${s.userId})
       ON CONFLICT ("schoolId") DO UPDATE SET "configuration"=EXCLUDED."configuration", "version"="SchoolFinanceConfiguration"."version"+1, "updatedBy"=EXCLUDED."updatedBy", "updatedAt"=NOW()
       WHERE "SchoolFinanceConfiguration"."organizationId"=EXCLUDED."organizationId"
       RETURNING "configuration", "version", "updatedAt"`;
-    if (!rows.length) return { conflict: true, row: null };
+    if (!rows[0]) return { conflict: true, row: null };
     await tx.$executeRaw`INSERT INTO "AuditLog"("id", "actorUserId", "organizationId", "schoolId", "action", "resourceType", "resourceId", "outcome", "metadata", "createdAt") VALUES (${randomUUID()}, ${s.userId}, ${s.organizationId}, ${s.schoolId}, 'finance.configuration.updated', 'SchoolFinanceConfiguration', ${s.schoolId}, 'SUCCESS', ${JSON.stringify({ version: rows[0].version })}::jsonb, NOW()`;
     return { conflict: false, row: rows[0] };
   });

@@ -4,7 +4,7 @@ const checks = [
   ['Workspace manifest audit', ['scripts/verify-c2-01-package-manifests.mjs']],
   ['Domain invariant tests', ['--test', 'packages/domain-rules/test/*.test.mjs']],
   ['P80-P108 source contract', ['scripts/verify-p80-p108-remediation.mjs']],
-  ['Documentation and gap-register mirror parity', ['scripts/verify-c2-01-register-mirrors.mjs']],
+  ['Canonical documentation organization', ['scripts/verify-c2-01-register-mirrors.mjs']],
   ['CI workflow contract audit', ['scripts/verify-c2-01-ci-workflow.mjs']],
   ['P364 bootstrap diagnostics contract', ['scripts/verify-p364-bootstrap-diagnostics.mjs']],
   ['P365 container runtime contract', ['scripts/verify-p365-runtime-contract.mjs']],

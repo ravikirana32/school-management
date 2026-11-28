@@ -3,7 +3,8 @@ import {ActivityIndicator,Alert,StyleSheet,Switch,Text,TextInput,TouchableOpacit
 
 type Props={api:string;organizationId:string;schoolId:string;token:string;studentId:string;studentName:string};
 type Leave={id:string;requestedDeparture:string;expectedReturn:string;reason:string;destination?:string|null;contactNumber?:string|null;status:string;decisionNote?:string|null;actualReturnAt?:string|null;gatePass?:{passCode:string;status:string}|null};
-type FeeSummary={invoices:any[];payments:any[];totals:{invoiced:number;paid:number;due:number}};
+type HostelInvoice={id:string;invoiceNumber:string;status:string;totalAmount:number|string;paidAmount:number|string;dueAt:string};
+type FeeSummary={invoices:HostelInvoice[];payments:unknown[];totals:{invoiced:number;paid:number;due:number}};
 type Consent={leaveUpdatesEnabled:boolean;inAppEnabled:boolean;emailEnabled:boolean;consentVersion:string;revokedAt?:string|null};
 
 export function HostelLeaveScreen({api,organizationId,schoolId,token,studentId,studentName}:Props){
@@ -20,33 +21,33 @@ export function HostelLeaveScreen({api,organizationId,schoolId,token,studentId,s
  const load=useCallback(async()=>{
   setBusy(true);setError("");
   try{const [leaves,consents,feeData]=await Promise.all([request("/hostel-leaves"),request("/hostel-consent"),request("/hostel-fees")]);setRows(leaves||[]);setFees(feeData||{invoices:[],payments:[],totals:{invoiced:0,paid:0,due:0}});const current=(consents||[])[0];if(current)setConsent(current);else setConsent({leaveUpdatesEnabled:false,inAppEnabled:false,emailEnabled:false,consentVersion:"hostel-leave-v1"});}
-  catch(e:any){setError(e.message);}finally{setBusy(false);}
+  catch(e:unknown){setError(e instanceof Error?e.message:"Unable to load hostel information.");}finally{setBusy(false);}
  },[request]);
  useEffect(()=>{void load();},[load]);
  const saveConsent=async()=>{
   setBusy(true);setError("");setNotice("");
   try{const data=await request("/hostel-consent",{method:"PUT",body:JSON.stringify(consent)});setConsent(data?.[0]||consent);setNotice("Hostel leave notification consent saved.");}
-  catch(e:any){setError(e.message);}finally{setBusy(false);}
+  catch(e:unknown){setError(e instanceof Error?e.message:"Unable to save notification consent.");}finally{setBusy(false);}
  };
  const submit=async()=>{
   const from=new Date(departure),to=new Date(expectedReturn);
   if(!departure||!expectedReturn||Number.isNaN(from.getTime())||Number.isNaN(to.getTime())||to<=from){setError("Enter valid departure and return date/time; return must be later.");return;}
   setBusy(true);setError("");setNotice("");
   try{await request(editingId?`/hostel-leaves/${editingId}`:"/hostel-leaves",{method:editingId?"PATCH":"POST",body:JSON.stringify({requestedDeparture:from.toISOString(),expectedReturn:to.toISOString(),reason,destination:destination||undefined,contactNumber:contact||undefined})});setReason("");setDestination("");setContact("");setDeparture("");setExpectedReturn("");setEditingId(null);setNotice(editingId?"Pending leave request updated.":"Leave request submitted for warden approval.");await load();}
-  catch(e:any){setError(e.message);}finally{setBusy(false);}
+  catch(e:unknown){setError(e instanceof Error?e.message:"Unable to submit leave request.");}finally{setBusy(false);}
  };
  const cancel=async(id:string)=>{
-  Alert.alert("Cancel hostel leave","Cancel this leave request?",[{text:"Keep",style:"cancel"},{text:"Cancel request",style:"destructive",onPress:async()=>{setBusy(true);try{await request(`/hostel-leaves/${id}/cancel`,{method:"POST",body:"{}"});setNotice("Leave request cancelled.");await load();}catch(e:any){setError(e.message);}finally{setBusy(false);}}}]);
+  Alert.alert("Cancel hostel leave","Cancel this leave request?",[{text:"Keep",style:"cancel"},{text:"Cancel request",style:"destructive",onPress:async()=>{setBusy(true);try{await request(`/hostel-leaves/${id}/cancel`,{method:"POST",body:"{}"});setNotice("Leave request cancelled.");await load();}catch(e:unknown){setError(e instanceof Error?e.message:"Unable to cancel leave request.");}finally{setBusy(false);}}}]);
  };
  const local=(v?:string|null)=>v?new Date(v).toLocaleString():"—";
  return <View style={styles.card}>
   <Text style={styles.heading}>Hostel leave · {studentName}</Text>
   <Text style={styles.hint}>Submit leave for warden approval. Approved requests automatically receive a resident gate-pass. Only verified linked guardians with explicit consent receive notifications.</Text>
-  {busy?<ActivityIndicator/>:null}{!!error?<Text accessibilityRole="alert" style={styles.error}>{error}</Text>:null}{!!notice?<Text accessibilityRole="text" style={styles.notice}>{notice}</Text>:null}
+  {busy?<ActivityIndicator/>:null}{error?<Text accessibilityRole="alert" style={styles.error}>{error}</Text>:null}{notice?<Text accessibilityRole="text" style={styles.notice}>{notice}</Text>:null}
   <View style={styles.section}>
    <Text style={styles.sectionTitle}>Hostel fees and payments</Text>
    <Text style={styles.hint}>Invoiced ₹{fees.totals.invoiced.toFixed(2)} · Paid ₹{fees.totals.paid.toFixed(2)} · Outstanding ₹{fees.totals.due.toFixed(2)}</Text>
-   {fees.invoices.map((invoice:any)=><View key={invoice.id} style={styles.row}><Text style={styles.title}>{invoice.invoiceNumber} · {invoice.status}</Text><Text style={styles.hint}>Total ₹{Number(invoice.totalAmount).toFixed(2)} · Paid ₹{Number(invoice.paidAmount).toFixed(2)} · Due {new Date(invoice.dueAt).toLocaleDateString()}</Text></View>)}
+   {fees.invoices.map(invoice=><View key={invoice.id} style={styles.row}><Text style={styles.title}>{invoice.invoiceNumber} · {invoice.status}</Text><Text style={styles.hint}>Total ₹{Number(invoice.totalAmount).toFixed(2)} · Paid ₹{Number(invoice.paidAmount).toFixed(2)} · Due {new Date(invoice.dueAt).toLocaleDateString()}</Text></View>)}
    {fees.invoices.length===0?<Text style={styles.hint}>No hostel fee invoices available.</Text>:null}
   </View>
   <View style={styles.section}>

@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import { useSchoolAdminSession } from "./SchoolAdminSession";
 
 type Plan = { key:string; name:string; description?:string|null; currency:string; monthlyPrice:string|number; quarterlyPrice?:string|number|null; yearlyPrice?:string|number|null; trialDays:number; entitlements?:Record<string,unknown>; limits?:Record<string,unknown> };
-type Subscription = Record<string,any> & { plan?:{key:string;name:string;entitlements?:Record<string,unknown>;limits?:Record<string,unknown>} };
-type Invoice = Record<string,any>;
+type Subscription = { plan?:{key:string;name:string;entitlements?:Record<string,unknown>;limits?:Record<string,unknown>}; planId:string; status:string; billingInterval:string; unitPrice:string|number; currency:string; currentPeriodStartsAt?:string|null; currentPeriodEndsAt?:string|null };
+type Invoice = { id:string; invoiceNumber?:string|null; status:string; issuedAt?:string|null; dueAt?:string|null; total:number|string; currency:string; amountPaid:number|string };
 export function SubscriptionBillingWorkspace(){
   const {api,token,org,request}=useSchoolAdminSession();
   const [plans,setPlans]=useState<Plan[]>([]);
@@ -50,7 +50,7 @@ export function SubscriptionBillingWorkspace(){
     finally{setBusy(false);}
   }
   const live=subscription&&["PENDING_PAYMENT","TRIALING","ACTIVE","PAST_DUE","PAUSED"].includes(subscription.status);
-  const money=(value:any,currency:string)=>value==null?"—":`${currency} ${Number(value).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+  const money=(value:number|string|null|undefined,currency:string)=>value==null?"—":`${currency} ${Number(value).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}`;
   return <section className="config-card billing-workspace">
     <div className="workspace-heading"><div><h2>Subscription &amp; billing</h2><p className="helper">Review subscription status, available plans and organization invoices.</p></div><button type="button" onClick={()=>void load()} disabled={loading||busy}>Refresh</button></div>
     {!token||!org?<div className="notice">Sign in and select an organization to view billing.</div>:null}

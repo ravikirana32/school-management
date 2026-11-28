@@ -10,8 +10,8 @@ for (const glob of requiredWorkspaceGlobs) assert.ok(workspace.includes(glob), `
 
 const packageFiles = [
   'backend/api/package.json',
-  ...['organization-admin', 'parent-mobile', 'public-portal', 'school-admin', 'super-admin', 'teacher-mobile'].map((name) => `apps/${name}/package.json`),
-  ...['api-client', 'shared-types', 'validation'].map((name) => `packages/${name}/package.json`),
+  ...['driver-mobile', 'organization-admin', 'parent-mobile', 'public-portal', 'school-admin', 'staff-mobile', 'student-mobile', 'super-admin', 'teacher-mobile'].map((name) => `apps/${name}/package.json`),
+  ...['api-client', 'domain-rules', 'shared-types', 'validation'].map((name) => `packages/${name}/package.json`),
 ];
 const packages = packageFiles.map((path) => ({ path, manifest: readJson(path) }));
 const names = new Set();
@@ -30,8 +30,8 @@ assert.ok(root.scripts['verify:p69'], 'P69 verifier script is not registered');
 assert.ok(existsSync('.env.example'), 'Root environment template missing');
 assert.ok(existsSync('docker-compose.yml'), 'Local infrastructure compose file missing');
 assert.ok(existsSync('backend/api/prisma/schema.prisma'), 'Prisma schema missing');
-assert.ok(existsSync('MASTER-OPEN-GAPS-REGISTER.md') && existsSync('docs/MASTER-OPEN-GAPS-REGISTER.md'));
-assert.equal(readFileSync('MASTER-OPEN-GAPS-REGISTER.md', 'utf8'), readFileSync('docs/MASTER-OPEN-GAPS-REGISTER.md', 'utf8'), 'Gap register mirror mismatch');
+assert.ok(existsSync('docs/MASTER-OPEN-GAPS-REGISTER.md'), 'Canonical gap register missing');
+assert.ok(existsSync('docs/MASTER-ACTIVE-GAPS-REGISTER.md'), 'Canonical active-gap register missing');
 
 const env = readFileSync('.env.example', 'utf8');
 for (const key of ['DATABASE_URL', 'REDIS_URL', 'JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET']) {
@@ -46,7 +46,7 @@ if (!existsSync('eslint.config.js') && !existsSync('eslint.config.mjs') && !exis
   blockers.push('Lint scripts reference ESLint but no ESLint configuration is present.');
 }
 
-console.log(`P69 workspace integrity: ${packages.length}/${packages.length} workspace manifests valid; ${names.size} unique package names; root/docs gap registers identical.`);
+console.log(`P69 workspace integrity: ${packages.length}/${packages.length} workspace manifests valid; ${names.size} unique package names; canonical gap registers present.`);
 if (blockers.length) {
   console.log(`P69 execution blockers (${blockers.length}):`);
   for (const blocker of blockers) console.log(`- BLOCKED: ${blocker}`);

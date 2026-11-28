@@ -24,7 +24,7 @@ export function requestMetricsMiddleware(req: Request, res: Response, next: Next
     const metric = metrics.get(key) || { count: 0, durationSeconds: 0, bucketCounts: buckets.map(() => 0) };
     metric.count += 1;
     metric.durationSeconds += duration;
-    buckets.forEach((bucket, index) => { if (duration <= bucket) metric.bucketCounts[index] += 1; });
+    buckets.forEach((bucket, index) => { if (duration <= bucket) metric.bucketCounts[index] = (metric.bucketCounts[index] ?? 0) + 1; });
     metrics.set(key, metric);
   };
   res.once("finish", record);

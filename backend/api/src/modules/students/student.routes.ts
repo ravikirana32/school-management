@@ -1,11 +1,13 @@
-import { Router } from "express";
+import type { Prisma } from "@prisma/client";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
 import { prisma } from "../../lib/prisma.js";
+import { withoutUndefined } from "../../lib/without-undefined.js";
 import { authenticate } from "../auth/auth.middleware.js";
 import { withTenantContext, withIdentityContext, withPlatformContext } from "../auth/tenant-context.js";
 import { hasSchoolPermission } from "../auth/school-permissions.js";
 import { hasActiveSchoolMembership } from "../schools/school-config.authorization.js";
-import { createStudentSchema, enrollmentSchema, enrollmentStatusChangeSchema, pickupContactSchema, studentDocumentSchema } from "./student.schemas.js";
+import { createStudentSchema, dateOnly, enrollmentSchema, enrollmentStatusChangeSchema, pickupContactSchema, studentDocumentSchema } from "./student.schemas.js";
 import { normalizeGuardianEmail, normalizeGuardianPhone } from "./guardian-identity.js";
 import { canTeacherAccessStudent } from "./teacher-student-access.js";
 import { canTransitionStudent, isStudentExitStatus, canTransitionEnrollment, isEnrollmentExitStatus, type StudentLifecycleStatus, type StudentEnrollmentStatus } from "./student-lifecycle.js";
@@ -13,10 +15,12 @@ import { createInlinePreviewUrl } from "../documents/document-storage.js";
 
 export const studentRouter = Router();
 studentRouter.use(authenticate);
-function asyncRoute(fn: (req: any, res: any) => Promise<unknown>) {
-  return (req: any, res: any, next: any) => Promise.resolve(fn(req, res)).catch(next);
+type StudentParams = { [key:string]:string; assignmentId:string;documentId:string;enrollmentId:string;guardianId:string;notificationId:string;organizationId:string;schoolId:string;studentId:string };
+type StudentRequest=Request<StudentParams>;
+function asyncRoute(fn: (req: StudentRequest, res: Response) => Promise<unknown>) {
+  return (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req as StudentRequest, res)).catch(next);
 }
-async function scope(req: any, res: any, permission = "students.read") {
+async function scope(req: StudentRequest, res: Response, permission = "students.read") {
   const organizationId = String(req.params.organizationId || "");
   const schoolId = String(req.params.schoolId || "");
   const userId = req.auth!.userId;
@@ -48,7 +52,7 @@ const date = (v?: string) => v ? new Date(`${v}T00:00:00.000Z`) : undefined;
 
 // P284: linked student-account discovery. Link administration remains school scoped.
 studentRouter.get('/students/me/schools',asyncRoute(async(req,res)=>{const userId=req.auth!.userId;const links=await withPlatformContext(prisma,tx=>tx.studentAccountLink.findMany({where:{userId,isActive:true,student:{status:'ACTIVE'}},include:{student:true},orderBy:{createdAt:'asc'}}));const schools=[];for(const link of links){const row=await withTenantContext(prisma,{organizationId:link.organizationId,schoolId:link.schoolId,userId},async tx=>{const [school,organization]=await Promise.all([tx.school.findFirst({where:{id:link.schoolId,organizationId:link.organizationId,isActive:true},select:{id:true,name:true,code:true,timezone:true}}),tx.organization.findFirst({where:{id:link.organizationId,isActive:true},select:{id:true,name:true,slug:true}})]);if(!school||!organization)return null;return {organization,school,student:{id:link.studentId,admissionNumber:link.student.admissionNumber,firstName:link.student.firstName,lastName:link.student.lastName,preferredName:link.student.preferredName}};});if(row)schools.push(row);}return res.json({data:schools});}));
-studentRouter.post('/:organizationId/:schoolId/students/:studentId/link-account',asyncRoute(async(req,res)=>{const s=await scope(req,res,'students.update');if(!s)return;const parsed=z.object({userId:z.string().min(1).optional(),email:z.string().trim().email().optional()}).refine(d=>Boolean(d.userId||d.email)).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:'Verified user ID or email is required'});const identity=parsed.data.userId?await withIdentityContext(prisma,parsed.data.userId,tx=>tx.user.findFirst({where:{id:parsed.data.userId,isActive:true,emailVerifiedAt:{not:null}},select:{id:true,email:true}})):await withPlatformContext(prisma,tx=>tx.user.findFirst({where:{email:parsed.data.email!.trim().toLowerCase(),isActive:true,emailVerifiedAt:{not:null}},select:{id:true,email:true}}));if(!identity)return res.status(404).json({error:'Active user with verified email not found'});const result=await withTenantContext(prisma,s,async tx=>{const student=await tx.student.findFirst({where:{id:req.params.studentId,organizationId:s.organizationId,schoolId:s.schoolId,status:'ACTIVE'},select:{id:true,email:true}});if(!student)return {kind:'STUDENT_NOT_FOUND' as const};if(!student.email||student.email.trim().toLowerCase()!==identity.email.trim().toLowerCase())return {kind:'EMAIL_MISMATCH' as const};const existing=await tx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,studentId:student.id}});if(existing&&existing.isActive&&existing.userId!==identity.id)return {kind:'LINK_CONFLICT' as const};const otherLink=await tx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,userId:identity.id,isActive:true,studentId:{not:student.id}}});if(otherLink)return {kind:'USER_LINK_CONFLICT' as const};const linked=existing?await tx.studentAccountLink.update({where:{id:existing.id},data:{userId:identity.id,isActive:true,linkedBy:s.userId}}):await tx.studentAccountLink.create({data:{organizationId:s.organizationId,schoolId:s.schoolId,studentId:student.id,userId:identity.id,linkedBy:s.userId}});await tx.auditLog.create({data:{actorUserId:s.userId,organizationId:s.organizationId,schoolId:s.schoolId,action:'student.account.linked',resourceType:'StudentAccountLink',resourceId:linked.id,outcome:'SUCCESS',metadata:{studentId:student.id,targetUserId:identity.id}}});return {kind:'LINKED' as const,link:linked};});if(result.kind==='STUDENT_NOT_FOUND')return res.status(404).json({error:'Active student not found'});if(result.kind==='EMAIL_MISMATCH')return res.status(409).json({error:'Student email must match the target account verified email'});if(result.kind==='LINK_CONFLICT')return res.status(409).json({error:'Student is already linked to a different account'});if(result.kind==='USER_LINK_CONFLICT')return res.status(409).json({error:'User is already linked to another student in this school'});return res.status(201).json({data:result.link});}));
+studentRouter.post('/:organizationId/:schoolId/students/:studentId/link-account',asyncRoute(async(req,res)=>{const s=await scope(req,res,'students.update');if(!s)return;const parsed=z.object({userId:z.string().min(1).optional(),email:z.string().trim().email().optional()}).refine(d=>Boolean(d.userId||d.email)).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:'Verified user ID or email is required'});const targetUserId=parsed.data.userId;const identity=targetUserId?await withIdentityContext(prisma,targetUserId,tx=>tx.user.findFirst({where:{id:targetUserId,isActive:true,emailVerifiedAt:{not:null}},select:{id:true,email:true}})):await withPlatformContext(prisma,tx=>tx.user.findFirst({where:{email:parsed.data.email!.trim().toLowerCase(),isActive:true,emailVerifiedAt:{not:null}},select:{id:true,email:true}}));if(!identity)return res.status(404).json({error:'Active user with verified email not found'});const result=await withTenantContext(prisma,s,async tx=>{const student=await tx.student.findFirst({where:{id:req.params.studentId,organizationId:s.organizationId,schoolId:s.schoolId,status:'ACTIVE'},select:{id:true,email:true}});if(!student)return {kind:'STUDENT_NOT_FOUND' as const};if(!student.email||student.email.trim().toLowerCase()!==identity.email.trim().toLowerCase())return {kind:'EMAIL_MISMATCH' as const};const existing=await tx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,studentId:student.id}});if(existing&&existing.isActive&&existing.userId!==identity.id)return {kind:'LINK_CONFLICT' as const};const otherLink=await tx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,userId:identity.id,isActive:true,studentId:{not:student.id}}});if(otherLink)return {kind:'USER_LINK_CONFLICT' as const};const linked=existing?await tx.studentAccountLink.update({where:{id:existing.id},data:{userId:identity.id,isActive:true,linkedBy:s.userId}}):await tx.studentAccountLink.create({data:{organizationId:s.organizationId,schoolId:s.schoolId,studentId:student.id,userId:identity.id,linkedBy:s.userId}});await tx.auditLog.create({data:{actorUserId:s.userId,organizationId:s.organizationId,schoolId:s.schoolId,action:'student.account.linked',resourceType:'StudentAccountLink',resourceId:linked.id,outcome:'SUCCESS',metadata:{studentId:student.id,targetUserId:identity.id}}});return {kind:'LINKED' as const,link:linked};});if(result.kind==='STUDENT_NOT_FOUND')return res.status(404).json({error:'Active student not found'});if(result.kind==='EMAIL_MISMATCH')return res.status(409).json({error:'Student email must match the target account verified email'});if(result.kind==='LINK_CONFLICT')return res.status(409).json({error:'Student is already linked to a different account'});if(result.kind==='USER_LINK_CONFLICT')return res.status(409).json({error:'User is already linked to another student in this school'});return res.status(201).json({data:result.link});}));
 studentRouter.delete('/:organizationId/:schoolId/students/:studentId/link-account',asyncRoute(async(req,res)=>{const s=await scope(req,res,'students.update');if(!s)return;const result=await withTenantContext(prisma,s,async tx=>{const link=await tx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,studentId:req.params.studentId,isActive:true}});if(!link)return null;const updated=await tx.studentAccountLink.update({where:{id:link.id},data:{isActive:false}});await tx.auditLog.create({data:{actorUserId:s.userId,organizationId:s.organizationId,schoolId:s.schoolId,action:'student.account.unlinked',resourceType:'StudentAccountLink',resourceId:link.id,outcome:'SUCCESS',metadata:{studentId:link.studentId,targetUserId:link.userId}}});return updated;});if(!result)return res.status(404).json({error:'Student account link not found'});return res.json({data:{id:result.id,isActive:false}});}));
 studentRouter.get('/students/me/:organizationId/:schoolId/profile',asyncRoute(async(req,res)=>{const userId=req.auth!.userId,organizationId=String(req.params.organizationId),schoolId=String(req.params.schoolId);const link=await withPlatformContext(prisma,tx=>tx.studentAccountLink.findFirst({where:{organizationId,schoolId,userId,isActive:true},select:{studentId:true}}));if(!link)return res.status(403).json({error:'Active student account link required'});const profile=await withTenantContext(prisma,{organizationId,schoolId,userId},async tx=>{const school=await tx.school.findFirst({where:{id:schoolId,organizationId,isActive:true},select:{id:true}});if(!school)return null;return tx.student.findFirst({where:{id:link.studentId,organizationId,schoolId,status:'ACTIVE'},select:{id:true,admissionNumber:true,firstName:true,middleName:true,lastName:true,preferredName:true,status:true,enrollments:{where:{status:'ENROLLED'},select:{academicYearId:true,gradeLevelId:true,sectionName:true,rollNumber:true}}}});});if(!profile)return res.status(404).json({error:'Student profile not found'});return res.json({data:profile});}));
 // P535: student-owned notification preferences, scoped through an active student account link.
@@ -105,10 +109,10 @@ studentRouter.get('/students/me/:organizationId/:schoolId/timetable',asyncRoute(
 // P485 — student-scoped published exam results and published report cards.
 studentRouter.get('/students/me/:organizationId/:schoolId/exams',asyncRoute(async(req,res)=>{
  const userId=req.auth!.userId,organizationId=String(req.params.organizationId),schoolId=String(req.params.schoolId);const student=await linkedStudentContext(userId,organizationId,schoolId);if(!student)return res.status(403).json({error:'Active student account link required'});
- const exams=await withTenantContext(prisma,{organizationId,schoolId,userId},async tx=>{const scopes=student.enrollments.map((e:any)=>({academicYearId:e.academicYearId,gradeLevelId:e.gradeLevelId,sectionName:e.sectionName}));if(!scopes.length)return [];const rows=await tx.schoolAssessmentExam.findMany({where:{organizationId,schoolId,status:'PUBLISHED',OR:scopes},select:{id:true,academicYearId:true,gradeLevelId:true,sectionName:true,examName:true,subjectName:true,examDate:true,maxMarks:true,passMarks:true,marks:true},orderBy:[{examDate:'desc'},{subjectName:'asc'}],take:200});return rows.map((exam:any)=>{const marks=Array.isArray(exam.marks)?exam.marks:[];const own=marks.find((m:any)=>m.studentId===student.id);const score=own&&typeof own.score==='number'?own.score:null;const maxMarks=Number(exam.maxMarks);return {id:exam.id,examName:exam.examName,subjectName:exam.subjectName,examDate:exam.examDate,maxMarks,passMarks:Number(exam.passMarks||0),score,remarks:own?.remarks||null,percentage:score!==null&&maxMarks>0?score/maxMarks*100:null,status:exam.status};});});return res.json({data:exams});
+ const exams=await withTenantContext(prisma,{organizationId,schoolId,userId},async tx=>{const scopes=student.enrollments.map(e=>({academicYearId:e.academicYearId,gradeLevelId:e.gradeLevelId,sectionName:e.sectionName}));if(!scopes.length)return [];const rows=await tx.schoolAssessmentExam.findMany({where:{organizationId,schoolId,status:'PUBLISHED',OR:scopes},select:{id:true,academicYearId:true,gradeLevelId:true,sectionName:true,examName:true,subjectName:true,examDate:true,maxMarks:true,passMarks:true,marks:true},orderBy:[{examDate:'desc'},{subjectName:'asc'}],take:200});return rows.map(exam=>{const parsedMarks=z.array(z.object({studentId:z.string(),score:z.number().optional(),remarks:z.string().nullable().optional()})).safeParse(exam.marks);const own=parsedMarks.success?parsedMarks.data.find(mark=>mark.studentId===student.id):undefined;const score=own?.score??null;const maxMarks=Number(exam.maxMarks);return {id:exam.id,examName:exam.examName,subjectName:exam.subjectName,examDate:exam.examDate,maxMarks,passMarks:Number(exam.passMarks||0),score,remarks:own?.remarks||null,percentage:score!==null&&maxMarks>0?score/maxMarks*100:null,status:"PUBLISHED" as const};});});return res.json({data:exams});
 }));
 studentRouter.get('/students/me/:organizationId/:schoolId/report-cards',asyncRoute(async(req,res)=>{
- const userId=req.auth!.userId,organizationId=String(req.params.organizationId),schoolId=String(req.params.schoolId);const student=await linkedStudentContext(userId,organizationId,schoolId);if(!student)return res.status(403).json({error:'Active student account link required'});const yearIds=[...new Set(student.enrollments.map((e:any)=>e.academicYearId))];const data=await withTenantContext(prisma,{organizationId,schoolId,userId},tx=>tx.studentReportCard.findMany({where:{organizationId,schoolId,studentId:student.id,status:'PUBLISHED',approvalStatus:'APPROVED',publishedAt:{not:null},...(yearIds.length?{academicYearId:{in:yearIds}}:{academicYearId:{in:[]}})},select:{id:true,academicYearId:true,termLabel:true,resultSummary:true,teacherRemarks:true,principalRemarks:true,publishedAt:true},orderBy:{publishedAt:'desc'},take:50}));return res.json({data});
+ const userId=req.auth!.userId,organizationId=String(req.params.organizationId),schoolId=String(req.params.schoolId);const student=await linkedStudentContext(userId,organizationId,schoolId);if(!student)return res.status(403).json({error:'Active student account link required'});const yearIds=[...new Set(student.enrollments.map(e=>e.academicYearId))];const data=await withTenantContext(prisma,{organizationId,schoolId,userId},tx=>tx.studentReportCard.findMany({where:{organizationId,schoolId,studentId:student.id,status:'PUBLISHED',approvalStatus:'APPROVED',publishedAt:{not:null},...(yearIds.length?{academicYearId:{in:yearIds}}:{academicYearId:{in:[]}})},select:{id:true,academicYearId:true,termLabel:true,resultSummary:true,teacherRemarks:true,principalRemarks:true,publishedAt:true},orderBy:{publishedAt:'desc'},take:50}));return res.json({data});
 }));
 
 // P325: linked student-only published homework visibility.
@@ -120,14 +124,15 @@ studentRouter.get("/:organizationId/:schoolId/students", asyncRoute(async (req, 
   const s = await scope(req, res); if (!s) return;
   const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0,80) : "";
   const exactAdmissionNumber = typeof req.query.admissionNumber === "string" ? req.query.admissionNumber.trim().slice(0,40) : "";
-  const allowedStatuses = ["APPLICANT","ACTIVE","INACTIVE","TRANSFERRED","GRADUATED","WITHDRAWN","ARCHIVED"];
-  const status = typeof req.query.status === "string" ? req.query.status : undefined;
-  if (status && !allowedStatuses.includes(status)) return res.status(400).json({ error: "Invalid student status filter" });
+  const allowedStatuses = z.enum(["APPLICANT","ACTIVE","INACTIVE","TRANSFERRED","GRADUATED","WITHDRAWN","ARCHIVED"]);
+  const requestedStatus = typeof req.query.status === "string" ? req.query.status : undefined;
+  const status = requestedStatus ? allowedStatuses.safeParse(requestedStatus) : undefined;
+  if (status && !status.success) return res.status(400).json({ error: "Invalid student status filter" });
   const page = Math.max(1, Math.min(10000, Number(req.query.page) || 1));
   const pageSize = Math.max(1, Math.min(100, Number(req.query.pageSize) || 25));
   const data = await withTenantContext(prisma, s, async tx => {
-    const where: any = { organizationId: s.organizationId, schoolId: s.schoolId };
-    if (status) where.status = status;
+    const where: Prisma.StudentWhereInput = { organizationId: s.organizationId, schoolId: s.schoolId };
+    if (status?.success) where.status = status.data;
     if (exactAdmissionNumber) where.admissionNumber = { equals: exactAdmissionNumber, mode: "insensitive" };
     if (search) where.OR = [
       { admissionNumber: { contains: search, mode: "insensitive" } },
@@ -152,13 +157,19 @@ studentRouter.post("/:organizationId/:schoolId/students", asyncRoute(async (req,
   if (guardians.filter(g => g.isPrimary).length > 1) return res.status(400).json({ error: "Only one primary guardian may be specified" });
   const result = await withTenantContext(prisma, s, async tx => {
     const created = await tx.student.create({
-      data: { ...student, organizationId:s.organizationId, schoolId:s.schoolId,
-        dateOfBirth:date(student.dateOfBirth), admissionDate:date(student.admissionDate), createdBy:s.userId }
+      data: withoutUndefined({
+        ...student,
+        organizationId:s.organizationId,
+        schoolId:s.schoolId,
+        dateOfBirth:student.dateOfBirth ? date(student.dateOfBirth) : undefined,
+        admissionDate:student.admissionDate ? date(student.admissionDate) : undefined,
+        createdBy:s.userId
+      })
     });
     for (const guardian of guardians) {
       const { relationship, isPrimary, isEmergency, canPickup, canReceiveCommunications, ...contact } = guardian;
       const createdGuardian = await tx.guardian.create({
-        data: { ...contact, organizationId:s.organizationId, schoolId:s.schoolId }
+        data: withoutUndefined({ ...contact, organizationId:s.organizationId, schoolId:s.schoolId })
       });
       await tx.studentGuardian.create({
         data: { organizationId:s.organizationId, schoolId:s.schoolId, studentId:created.id,
@@ -199,7 +210,7 @@ studentRouter.get("/:organizationId/:schoolId/students/:studentId", asyncRoute(a
   });
   if (!data) return res.status(404).json({ error:"Student not found" });
   if (canReadPii) await withTenantContext(prisma,s,tx=>tx.auditLog.create({data:{actorUserId:s.userId,organizationId:s.organizationId,schoolId:s.schoolId,action:"student.pii.read",resourceType:"Student",resourceId:data.id,outcome:"SUCCESS"}}));
-  const safeData = { ...data, documents: (data.documents || []).map((doc:any) => ({ ...doc, sizeBytes: doc.sizeBytes === null ? null : doc.sizeBytes.toString() })) };
+  const safeData = { ...data, documents: (data.documents || []).map(doc => ({ ...doc, sizeBytes: doc.sizeBytes === null ? null : doc.sizeBytes.toString() })) };
   return res.json({ data: safeData });
 }));
 
@@ -213,6 +224,7 @@ studentRouter.get("/:organizationId/:schoolId/students/:studentId/photos/:docume
     return tx.studentDocument.findFirst({ where:{ id:req.params.documentId, studentId:student.id, organizationId:s.organizationId, schoolId:s.schoolId, documentType:"PHOTO", isActive:true, securityStatus:"CLEAN", mimeType:{ in:["image/jpeg","image/png"] } }, select:{ id:true, objectKey:true, mimeType:true } });
   });
   if (!photo) return res.status(404).json({ error:"Approved photo not found or access not permitted" });
+  if (!photo.mimeType) return res.status(404).json({ error:"Approved photo not found or access not permitted" });
   const previewUrl = await createInlinePreviewUrl(photo.objectKey, photo.mimeType);
   await withTenantContext(prisma, s, tx => tx.auditLog.create({ data:{ actorUserId:s.userId, organizationId:s.organizationId, schoolId:s.schoolId, action:"student.photo.preview.signed", resourceType:"StudentDocument", resourceId:photo.id, outcome:"SUCCESS" } }));
   return res.json({ data:{ previewUrl, expiresInSeconds:60, mimeType:photo.mimeType } });
@@ -264,11 +276,17 @@ studentRouter.patch("/:organizationId/:schoolId/students/:studentId/profile", as
   const parsed = profileSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error:"Invalid student profile update", details:parsed.error.flatten() });
   if (!Object.keys(parsed.data).length) return res.status(400).json({ error:"Provide at least one profile field to update" });
-  const data = { ...parsed.data, dateOfBirth: parsed.data.dateOfBirth === null ? null : parsed.data.dateOfBirth ? date(parsed.data.dateOfBirth) : undefined, admissionDate: parsed.data.admissionDate ? date(parsed.data.admissionDate) : undefined, previousSchoolLeavingDate: parsed.data.previousSchoolLeavingDate === null ? null : parsed.data.previousSchoolLeavingDate ? date(parsed.data.previousSchoolLeavingDate) : undefined };
+  const { dateOfBirth, admissionDate, previousSchoolLeavingDate, ...profileFields } = parsed.data;
+  const data = {
+    ...Object.fromEntries(Object.entries(profileFields).filter(([, value]) => value !== undefined)),
+    ...(dateOfBirth === undefined ? {} : { dateOfBirth: dateOfBirth === null ? null : date(dateOfBirth) }),
+    ...(admissionDate === undefined ? {} : { admissionDate: date(admissionDate) }),
+    ...(previousSchoolLeavingDate === undefined ? {} : { previousSchoolLeavingDate: previousSchoolLeavingDate === null ? null : date(previousSchoolLeavingDate) })
+  };
   const updated = await withTenantContext(prisma, s, async tx => {
     const existing = await tx.student.findFirst({ where:{ id:req.params.studentId, organizationId:s.organizationId, schoolId:s.schoolId }, select:{ id:true } });
     if (!existing || !await canTeacherAccessStudent(tx, s.userId, s.organizationId, s.schoolId, existing.id)) return null;
-    return tx.student.update({ where:{ id:existing.id }, data, select:{ id:true, firstName:true, lastName:true, updatedAt:true } });
+    return tx.student.update({ where:{ id:existing.id }, data:withoutUndefined(data), select:{ id:true, firstName:true, lastName:true, updatedAt:true } });
   });
   if (!updated) return res.status(404).json({ error:"Student not found or access not permitted" });
   const changedFields = Object.keys(parsed.data);
@@ -350,12 +368,15 @@ studentRouter.post("/:organizationId/:schoolId/students/:studentId/guardians", a
       const email = normalizeGuardianEmail(d.email);
       const phone = normalizeGuardianPhone(d.phone);
       const matches = await tx.guardian.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, isActive: true,
-        OR: [...(email ? [{ email: { equals: email, mode: "insensitive" as const } }] : []), ...(phone ? [{ phone: { equals: phone } }, { phone: { equals: d.phone } }] : [])] },
+        OR: [...(email ? [{ email: { equals: email, mode: "insensitive" as const } }] : []), ...(phone && d.phone ? [{ phone: { equals: phone } }, { phone: { equals: d.phone } }] : [])] },
         select: { id: true, firstName: true, lastName: true, email: true, phone: true }, take: 6 });
       if (matches.length) return { kind: "MATCHES" as const, candidates: matches };
       const guardian = await tx.guardian.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId,
-        firstName: d.firstName!, lastName: d.lastName, email, phone, alternatePhone: d.alternatePhone,
-        occupation: d.occupation, address: d.address } });
+        firstName: d.firstName!, ...(d.lastName !== undefined ? { lastName: d.lastName } : {}),
+        ...(email !== undefined ? { email } : {}), ...(phone !== undefined ? { phone } : {}),
+        ...(d.alternatePhone !== undefined ? { alternatePhone: d.alternatePhone } : {}),
+        ...(d.occupation !== undefined ? { occupation: d.occupation } : {}),
+        ...(d.address !== undefined ? { address: d.address } : {}) } });
       guardianId = guardian.id;
     } else {
       const guardian = await tx.guardian.findFirst({ where: { id: guardianId, organizationId: s.organizationId, schoolId: s.schoolId, isActive: true }, select: { id: true } });
@@ -483,8 +504,10 @@ studentRouter.post("/:organizationId/:schoolId/students/:studentId/enrollments",
     }
     const enrollment = await tx.studentEnrollment.create({ data:{
       organizationId:s.organizationId, schoolId:s.schoolId, studentId:student.id,
-      academicYearId:year.id, gradeLevelId:grade.id, sectionName:parsed.data.sectionName,
-      rollNumber:parsed.data.rollNumber, enrolledOn:date(parsed.data.enrolledOn)!, status:parsed.data.status,
+      academicYearId:year.id, gradeLevelId:grade.id,
+      ...(parsed.data.sectionName !== undefined ? { sectionName: parsed.data.sectionName } : {}),
+      ...(parsed.data.rollNumber !== undefined ? { rollNumber: parsed.data.rollNumber } : {}),
+      enrolledOn:date(parsed.data.enrolledOn)!, status:parsed.data.status,
       createdBy:s.userId
     }});
     if (parsed.data.status === "ENROLLED" && student.status !== "ACTIVE") {
@@ -499,8 +522,8 @@ studentRouter.post("/:organizationId/:schoolId/students/:studentId/enrollments",
       await tx.auditLog.create({ data: { actorUserId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, action: "student.status.changed", resourceType: "Student", resourceId: student.id, outcome: "SUCCESS", metadata: { fromStatus: student.status, toStatus: "ACTIVE", source: "enrollment" } } });
     }
     return { kind: "CREATED" as const, enrollment };
-  }).catch((error:any) => {
-    if (error?.code === "P2002") return { kind: "CONCURRENT_CONFLICT" as const };
+  }).catch((error:unknown) => {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") return { kind: "CONCURRENT_CONFLICT" as const };
     throw error;
   });
   if (!data) return res.status(404).json({ error:"Student, academic year or active grade not found in this school" });
@@ -520,10 +543,14 @@ studentRouter.post("/:organizationId/:schoolId/students/:studentId/pickup-contac
   const data = await withTenantContext(prisma, s, async tx => {
     const student = await tx.student.findFirst({ where:{ id:req.params.studentId, organizationId:s.organizationId, schoolId:s.schoolId }, select:{ id:true } });
     if (!student) return null;
-    return tx.studentPickupContact.create({ data:{
-      ...parsed.data, organizationId:s.organizationId, schoolId:s.schoolId, studentId:student.id,
-      validFrom:date(parsed.data.validFrom), validUntil:date(parsed.data.validUntil), createdBy:s.userId
-    }});
+    const { validFrom, validUntil, ...contact } = parsed.data;
+    return tx.studentPickupContact.create({ data:withoutUndefined({
+      ...contact,
+      organizationId:s.organizationId, schoolId:s.schoolId, studentId:student.id,
+      validFrom:validFrom ? date(validFrom) : undefined,
+      validUntil:validUntil ? date(validUntil) : undefined,
+      createdBy:s.userId
+    })});
   });
   if (!data) return res.status(404).json({ error:"Student not found" });
   return res.status(201).json({ data });
@@ -536,11 +563,15 @@ studentRouter.post("/:organizationId/:schoolId/students/:studentId/documents", a
   const data = await withTenantContext(prisma, s, async tx => {
     const student = await tx.student.findFirst({ where:{ id:req.params.studentId, organizationId:s.organizationId, schoolId:s.schoolId }, select:{ id:true } });
     if (!student) return null;
-    return tx.studentDocument.create({ data:{
-      ...parsed.data, organizationId:s.organizationId, schoolId:s.schoolId, studentId:student.id,
-      sizeBytes:parsed.data.sizeBytes === undefined ? undefined : BigInt(parsed.data.sizeBytes),
-      issuedAt:date(parsed.data.issuedAt), expiresAt:date(parsed.data.expiresAt), uploadedBy:s.userId
-    }, select:{ id:true, documentType:true, displayName:true, mimeType:true, sizeBytes:true, issuedAt:true, expiresAt:true, createdAt:true } });
+    const { sizeBytes, issuedAt, expiresAt, ...document } = parsed.data;
+    return tx.studentDocument.create({ data:withoutUndefined({
+      ...document,
+      organizationId:s.organizationId, schoolId:s.schoolId, studentId:student.id,
+      sizeBytes:sizeBytes === undefined ? undefined : BigInt(sizeBytes),
+      issuedAt:issuedAt ? date(issuedAt) : undefined,
+      expiresAt:expiresAt ? date(expiresAt) : undefined,
+      uploadedBy:s.userId
+    }), select:{ id:true, documentType:true, displayName:true, mimeType:true, sizeBytes:true, issuedAt:true, expiresAt:true, createdAt:true } });
   });
   if (!data) return res.status(404).json({ error:"Student not found" });
   return res.status(201).json({ data: { ...data, sizeBytes: data.sizeBytes === null ? null : data.sizeBytes.toString() } });

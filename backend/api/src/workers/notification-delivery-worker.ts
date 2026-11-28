@@ -17,7 +17,13 @@ function redisConnection() {
   const url = new URL(env.REDIS_URL);
   return { host: url.hostname, port: Number(url.port || 6379), ...(url.username ? { username: decodeURIComponent(url.username) } : {}), ...(url.password ? { password: decodeURIComponent(url.password) } : {}), ...(url.protocol === "rediss:" ? { tls: {} } : {}), ...(url.pathname.length > 1 ? { db: Number(url.pathname.slice(1)) } : {}), maxRetriesPerRequest: null as null };
 }
-const suppressionHashKeys = getSuppressionHashKeys({ currentSecret: env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_SECRET, currentVersion: env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_VERSION, previousSecret: env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_SECRET, previousVersion: env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_VERSION, legacySecret: env.NOTIFICATION_SUPPRESSION_HASH_SECRET });
+const suppressionHashKeys = getSuppressionHashKeys({
+  currentVersion: env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_VERSION,
+  ...(env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_SECRET ? { currentSecret: env.NOTIFICATION_SUPPRESSION_HASH_CURRENT_SECRET } : {}),
+  ...(env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_SECRET ? { previousSecret: env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_SECRET } : {}),
+  ...(env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_VERSION ? { previousVersion: env.NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_VERSION } : {}),
+  ...(env.NOTIFICATION_SUPPRESSION_HASH_SECRET ? { legacySecret: env.NOTIFICATION_SUPPRESSION_HASH_SECRET } : {})
+});
 if (!env.NOTIFICATION_EMAIL_PROVIDER_URL || !env.NOTIFICATION_EMAIL_PROVIDER_TOKEN || !env.NOTIFICATION_EMAIL_FROM) {
   throw new Error("Notification worker requires provider URL/token/from and a current suppression hash secret");
 }
@@ -46,7 +52,7 @@ async function deliver(outboxId: string, leaseOwner: string) {
         where: { organizationId: record.organizationId, schoolId: record.schoolId, studentId: record.studentId!, guardianId: { in: guardians.map(g => g.id) }, leaveUpdatesEnabled: true, emailEnabled: true, revokedAt: null },
         select: { guardianId: true },
       });
-      const allowed = new Set(hostelConsents.map((x: any) => x.guardianId));
+      const allowed = new Set(hostelConsents.map(x => x.guardianId));
       return guardians.find(g => accepted.has(g.id) && allowed.has(g.id))?.email || null;
     }
     return guardians.find(g => accepted.has(g.id))?.email || null;
@@ -72,6 +78,7 @@ async function deliver(outboxId: string, leaseOwner: string) {
     return { cancelled: true, reason: "school_email_suppression" };
   }
   const currentRecipientHash = suppressionHashes[0];
+  if (!currentRecipientHash) throw new Error("Current suppression hash key is unavailable");
   const hashRecorded = await withNotificationWorkerContext(prisma, tx => tx.notificationOutbox.updateMany({ where: { id: record.id, status: "PROCESSING", leaseOwner }, data: { recipientEmailHash: currentRecipientHash.emailHash, recipientEmailHashVersion: currentRecipientHash.hashVersion } }));
   if (hashRecorded.count !== 1) return { skipped: true, reason: "lease_lost_before_recipient_hash_record" };
   const payload = record.payload as { title?: string; body?: string; reportCardId?: string; verificationCode?: string };

@@ -10,6 +10,6 @@ describe("room alias migration", () => {
     const exceptions = [{ room: "LAB-1", isActive: true }, { room: null, isActive: true }];
     const result = buildRoomAliasMigrationSummary({ aliasLabel: "lab-1", canonicalRoomCode: "SCI-01" }, slots, exceptions);
     expect(result).toMatchObject({ slotReferences: 2, activeSlotReferences: 1, exceptionReferences: 1, activeExceptionReferences: 1 });
-    expect(slots[0].room).toBe("Lab-1");
+    expect(slots[0]!.room).toBe("Lab-1");
   });
 });

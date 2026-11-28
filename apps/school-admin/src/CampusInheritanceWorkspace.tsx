@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createCampusInheritanceDraft, setCampusScopeInheritance, type CampusConfigInheritanceDocument, type CampusConfigScope } from "./campus-inheritance-editor";
+import { createCampusInheritanceDraft, setCampusScopeInheritance } from "./campus-inheritance-editor";
+import type { CampusConfigInheritanceDocument, CampusConfigScope } from "./campus-config-inheritance";
 import { useSchoolAdminSession } from "./SchoolAdminSession";
 
 type Campus = { id: string; campusCode: string; name: string; status: "ACTIVE" | "INACTIVE"; isMain: boolean };
