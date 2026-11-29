@@ -8,6 +8,7 @@ import { authenticate } from "../auth/auth.middleware.js";
 import { withTenantContext } from "../auth/tenant-context.js";
 import { hasSchoolPermission } from "../auth/school-permissions.js";
 import { hasActiveSchoolMembership } from "./school-config.authorization.js";
+import { resolveEntitlement } from "../billing/billing.service.js";
 import {
   academicTermSchema, academicYearSchema, calendarEventSchema, calendarSchema,
   dayConfigurationSchema, schoolPolicySchema, schoolProfileSchema
@@ -36,17 +37,8 @@ async function requirePermission(scopeValue: { organizationId: string; schoolId:
   }
   return true;
 }
-async function hasAcademicConfigurationEntitlement(organizationId: string, schoolId: string) {
-  return withTenantContext(prisma, { organizationId, schoolId }, async tx => {
-    const subscription = await tx.organizationSubscription.findFirst({
-      where: { organizationId, status: { in: ["TRIALING", "ACTIVE", "PAST_DUE"] }, currentPeriodEndsAt: { gt: new Date() } },
-      orderBy: { createdAt: "desc" }
-    });
-    if (!subscription) return false;
-    const plan = await tx.subscriptionPlan.findUnique({ where: { id: subscription.planId } });
-    const entitlements = (plan?.entitlements ?? {}) as Record<string, unknown>;
-    return entitlements.academicConfiguration === true;
-  });
+async function hasAcademicConfigurationEntitlement(organizationId: string) {
+  return (await resolveEntitlement(organizationId, "academicConfiguration")).enabled;
 }
 function toDate(value: string) { return new Date(`${value}T00:00:00.000Z`); }
 
@@ -245,7 +237,7 @@ schoolConfigRouter.put("/:organizationId/:schoolId/campus-inheritance/:campusId"
   // P410: serialize inheritance graph writes per school so concurrent updates cannot
   // validate against the same stale graph and create a cycle.
   const saved = await withTenantContext(prisma, s, async tx => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`campus-inheritance:${s.organizationId}:${s.schoolId}`}))`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`campus-inheritance:${s.organizationId}:${s.schoolId}`}))::text`;
     const [existingRows, registryRows] = await Promise.all([
       tx.$queryRaw<Array<{ campusId: string; parentCampusId: string | null }>>`SELECT "campusId", "parentCampusId" FROM "CampusConfigInheritanceRecord" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId}`,
       tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "SchoolCampus" WHERE "organizationId"=${s.organizationId} AND "schoolId"=${s.schoolId} AND "status"='ACTIVE'`
@@ -285,7 +277,7 @@ async function onboardingPrerequisites(tx: Prisma.TransactionClient, scopeValue:
 
 // P377: persist onboarding resume position per tenant school so authorized admins
 // can resume the guided workflow across browsers/devices. Completion is still derived.
-const onboardingStepKeys = ["profile", "board-profile", "academic-year", "terms", "grade-levels", "rooms", "fee-structures", "calendar", "working-days", "attendance-policy", "grading-policy"] as const;
+const onboardingStepKeys = ["profile", "subscription", "board-profile", "academic-year", "terms", "grade-levels", "rooms", "fee-structures", "calendar", "working-days", "attendance-policy", "grading-policy"] as const;
 schoolConfigRouter.get("/:organizationId/:schoolId/onboarding-progress", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s) return;
   const progress = await withTenantContext(prisma, s, tx => tx.schoolOnboardingProgress.findUnique({ where: { organizationId_schoolId: { organizationId: s.organizationId, schoolId: s.schoolId } } }));
@@ -352,7 +344,7 @@ schoolConfigRouter.put("/:organizationId/:schoolId/onboarding-assignments/:taskK
 schoolConfigRouter.get("/:organizationId/:schoolId/readiness", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s) return;
   const snapshot = await withTenantContext(prisma, s, async tx => {
-    const [profile, years, calendars, workingDays, policies, boardProfile, gradeLevels, rooms, feeStructures] = await Promise.all([
+    const [profile, years, calendars, workingDays, policies, boardProfile, gradeLevels, rooms, feeStructures, subscription, entitlementOverride] = await Promise.all([
       tx.schoolProfile.findUnique({ where: { schoolId: s.schoolId } }),
       tx.academicYear.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId }, orderBy: { startsOn: "desc" } }),
       tx.schoolCalendar.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId } }),
@@ -361,14 +353,20 @@ schoolConfigRouter.get("/:organizationId/:schoolId/readiness", asyncRoute(async 
       tx.schoolBoardProfile.findFirst({ where: { organizationId: s.organizationId, schoolId: s.schoolId } }),
       tx.gradeLevel.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, isActive: true } }),
       tx.schoolRoom.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, isActive: true } }),
-      tx.feeStructure.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, status: "PUBLISHED" } })
+      tx.feeStructure.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, status: "PUBLISHED" } }),
+      tx.organizationSubscription.findFirst({ where: { organizationId: s.organizationId, status: { in: ["TRIALING", "ACTIVE", "PAST_DUE"] }, currentPeriodEndsAt: { gt: new Date() } }, orderBy: { createdAt: "desc" } }),
+      tx.organizationEntitlementOverride.findFirst({ where: { organizationId: s.organizationId, featureKey: "academicConfiguration", OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } })
     ]);
+    const subscriptionPlan = subscription ? await tx.subscriptionPlan.findUnique({ where: { id: subscription.planId }, select: { entitlements: true, isActive: true } }) : null;
+    const entitlements = subscriptionPlan?.entitlements as Record<string, unknown> | undefined;
+    const academicConfigurationEntitled = entitlementOverride ? entitlementOverride.enabled : Boolean(subscription && subscriptionPlan?.isActive && entitlements?.academicConfiguration === true);
     const activeYear = years.find(year => year.isCurrent && year.status === "ACTIVE");
     const terms = activeYear ? await tx.academicTerm.findMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: activeYear.id } }) : [];
     const checks = [
       { key: "profile", title: "School identity", description: "Display and legal name, city and state are required.", prerequisites: [], remediation: "Open school profile and complete the required identity and location fields.", complete: Boolean(profile?.displayName?.trim() && profile?.legalName?.trim() && profile?.city?.trim() && profile?.state?.trim()) },
       { key: "board-profile", title: "Board affiliation", description: "Select the school board or curriculum framework.", prerequisites: ["profile"], remediation: "Open Board & curriculum and save the school's board affiliation.", complete: Boolean(boardProfile?.boardKey?.trim() && boardProfile?.boardName?.trim()) },
-      { key: "academic-year", title: "Active academic year", description: "An academic year must be active and marked current.", prerequisites: ["profile"], remediation: "Create an academic year and activate it as the current year.", complete: Boolean(activeYear) },
+      { key: "subscription", title: "Subscription and setup entitlement", description: "An active trial or subscription must include academic configuration.", prerequisites: [], remediation: "Open Subscription & billing and select an available plan that includes academic configuration.", complete: academicConfigurationEntitled },
+      { key: "academic-year", title: "Active academic year", description: "An academic year must be active and marked current.", prerequisites: ["profile", "subscription"], remediation: "Create an academic year and activate it as the current year.", complete: Boolean(activeYear) },
       { key: "terms", title: "Academic terms", description: "At least one term must belong to the active academic year.", prerequisites: ["academic-year"], remediation: "Add one or more terms under the active academic year.", complete: terms.length > 0 },
       { key: "grade-levels", title: "Grade levels", description: "At least one active grade or level must be configured for the school.", prerequisites: ["board-profile"], remediation: "Open Board & curriculum and create the school’s grade or level list.", complete: gradeLevels.length > 0 },
       { key: "rooms", title: "School rooms and resources", description: "At least one active classroom or resource room must be configured.", prerequisites: ["profile", "grade-levels"], remediation: "Open Timetable and configure at least one active room or classroom resource.", complete: rooms.length > 0 },
@@ -406,7 +404,7 @@ schoolConfigRouter.post("/:organizationId/:schoolId/configuration-transfer/impor
   const transferData = isRecord(data) ? data : {};
   const permission = transferScope === "academic" || transferScope === "calendar" ? "academics.manage" : "school.settings.manage";
   if (!(await requirePermission(s, res, permission))) return;
-  if (transferScope === "academic" && !await hasAcademicConfigurationEntitlement(s.organizationId, s.schoolId)) return res.status(402).json({ error: "Academic configuration is not included in the active subscription" });
+  if ((transferScope === "academic" || transferScope === "calendar") && !await hasAcademicConfigurationEntitlement(s.organizationId)) return res.status(402).json({ error: "Academic configuration is not included in the active subscription" });
   const result = await withTenantContext(prisma, s, async tx => {
     const auditTransfer = (metadata: Prisma.InputJsonValue) => tx.auditLog.create({ data: { actorUserId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, action: "school.configuration.transfer.imported", resourceType: "SchoolConfigurationTransfer", outcome: "SUCCESS", metadata } });
     if (transferScope === "profile") {
@@ -433,6 +431,8 @@ schoolConfigRouter.post("/:organizationId/:schoolId/configuration-transfer/impor
       const metadata = { scope: transferScope, updated: saved.length }; await auditTransfer(metadata); return metadata;
     }
     if (transferScope === "academic") {
+      const prerequisites = await onboardingPrerequisites(tx, s);
+      if (!prerequisites.profileComplete) throw Object.assign(new Error("Complete the school profile before importing academic years"), { status: 409 });
       const rawYears = transferData.academicYears;
       if (!isUnknownArray(rawYears) || rawYears.length > 100) throw Object.assign(new Error("Academic transfer must contain an academicYears array with at most 100 entries"), { status: 400 });
       const parsedYears = rawYears.map(raw => {
@@ -528,12 +528,14 @@ schoolConfigRouter.get("/:organizationId/:schoolId/academic-years", asyncRoute(a
 
 schoolConfigRouter.post("/:organizationId/:schoolId/academic-years", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "academics.manage"))) return;
-  if (!await hasAcademicConfigurationEntitlement(s.organizationId, s.schoolId)) {
+  if (!await hasAcademicConfigurationEntitlement(s.organizationId)) {
     return res.status(402).json({ error: "Academic configuration is not included in the active subscription" });
   }
   const parsed = academicYearSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid academic year", details: parsed.error.flatten() });
   const result = await withTenantContext(prisma, s, async tx => {
+    const prerequisites = await onboardingPrerequisites(tx, s);
+    if (!prerequisites.profileComplete) throw Object.assign(new Error("Complete the school profile before configuring academic years"), { status: 409 });
     if (parsed.data.makeCurrent) {
       await tx.academicYear.updateMany({ where: { schoolId: s.schoolId, isCurrent: true }, data: { isCurrent: false, status: "COMPLETED" } });
     }
@@ -566,6 +568,7 @@ schoolConfigRouter.get("/:organizationId/:schoolId/academic-years/:academicYearI
 
 schoolConfigRouter.post("/:organizationId/:schoolId/academic-years/:academicYearId/terms", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "academics.manage"))) return;
+  if (!await hasAcademicConfigurationEntitlement(s.organizationId)) return res.status(402).json({ error: "Academic configuration is not included in the active subscription" });
   const academicYearId = String(req.params.academicYearId ?? "");
   const parsed = academicTermSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid academic term", details: parsed.error.flatten() });
@@ -599,6 +602,7 @@ schoolConfigRouter.get("/:organizationId/:schoolId/calendars", asyncRoute(async 
 
 schoolConfigRouter.post("/:organizationId/:schoolId/calendars", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "academics.manage"))) return;
+  if (!await hasAcademicConfigurationEntitlement(s.organizationId)) return res.status(402).json({ error: "Academic configuration is not included in the active subscription" });
   const parsed = calendarSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid calendar details" });
   const result = await withTenantContext(prisma, s, async tx => {
@@ -634,6 +638,7 @@ schoolConfigRouter.get("/:organizationId/:schoolId/calendars/:calendarId/events"
 
 schoolConfigRouter.post("/:organizationId/:schoolId/calendars/:calendarId/events", asyncRoute(async (req, res) => {
   const s = await scope(req, res); if (!s || !(await requirePermission(s, res, "academics.manage"))) return;
+  if (!await hasAcademicConfigurationEntitlement(s.organizationId)) return res.status(402).json({ error: "Academic configuration is not included in the active subscription" });
   const calendarId = String(req.params.calendarId ?? "");
   const parsed = calendarEventSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid calendar event", details: parsed.error.flatten() });

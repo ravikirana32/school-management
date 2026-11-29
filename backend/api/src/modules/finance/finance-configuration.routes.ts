@@ -75,7 +75,7 @@ financeConfigurationRouter.put("/:organizationId/:schoolId/configuration", route
       WHERE "SchoolFinanceConfiguration"."organizationId"=EXCLUDED."organizationId"
       RETURNING "configuration", "version", "updatedAt"`;
     if (!rows[0]) return { conflict: true, row: null };
-    await tx.$executeRaw`INSERT INTO "AuditLog"("id", "actorUserId", "organizationId", "schoolId", "action", "resourceType", "resourceId", "outcome", "metadata", "createdAt") VALUES (${randomUUID()}, ${s.userId}, ${s.organizationId}, ${s.schoolId}, 'finance.configuration.updated', 'SchoolFinanceConfiguration', ${s.schoolId}, 'SUCCESS', ${JSON.stringify({ version: rows[0].version })}::jsonb, NOW()`;
+    await tx.$executeRaw`INSERT INTO "AuditLog"("id", "actorUserId", "organizationId", "schoolId", "action", "resourceType", "resourceId", "outcome", "metadata", "createdAt") VALUES (${randomUUID()}, ${s.userId}, ${s.organizationId}, ${s.schoolId}, 'finance.configuration.updated', 'SchoolFinanceConfiguration', ${s.schoolId}, 'SUCCESS', ${JSON.stringify({ version: rows[0].version })}::jsonb, NOW())`;
     return { conflict: false, row: rows[0] };
   });
   if (outcome.conflict) return res.status(409).json({ error: "Finance configuration scope conflict" });

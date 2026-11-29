@@ -1,10 +1,12 @@
 import { Router, type Request, type Response, type NextFunction, type RequestHandler } from "express";
+import type { Organization, School } from "@prisma/client";
 import { createHash, randomBytes } from "node:crypto";
 import { prisma } from "../../lib/prisma.js";
 import { withoutUndefined } from "../../lib/without-undefined.js";
 import { authenticate } from "../auth/auth.middleware.js";
 import { withTenantContext, withIdentityContext } from "../auth/tenant-context.js";
 import { hasOrganizationAdminAccess } from "./organization.authorization.js";
+import { resolveEntitlement } from "../billing/billing.service.js";
 import { env } from "../../config/env.js";
 import {
   onboardOrganizationSchema, createSchoolSchema, inviteMemberSchema, acceptInvitationSchema
@@ -28,7 +30,11 @@ organizationRouter.post("/onboard", asyncRoute(async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: "Invalid organization onboarding details" });
   const userId = req.auth!.userId;
   const data = parsed.data;
-  const result = await prisma.$transaction(async tx => {
+  let result: { organization: Organization; school: School; subscription: { id: string; status: string; planKey: string; trialEndsAt: Date } } | null;
+  try { result = await prisma.$transaction(async tx => {
+    const plan = await tx.subscriptionPlan.findFirst({ where: { key: data.planKey, isActive: true, isPublic: true } });
+    const planEntitlements = plan?.entitlements as Record<string, unknown> | undefined;
+    if (!plan || plan.trialDays < 1 || planEntitlements?.academicConfiguration !== true) return null;
     const organization = await tx.organization.create({
       data: {
         name: data.organizationName, slug: data.organizationSlug, country: data.country,
@@ -60,15 +66,32 @@ organizationRouter.post("/onboard", asyncRoute(async (req, res) => {
       { userId, roleId: orgOwnerRole.id, scopeType: "ORGANIZATION", organizationId: organization.id, assignedBy: userId },
       { userId, roleId: schoolAdminRole.id, scopeType: "SCHOOL", organizationId: organization.id, schoolId: school.id, assignedBy: userId }
     ] });
+    const now = new Date();
+    const trialEndsAt = new Date(now.getTime() + plan.trialDays * 24 * 60 * 60 * 1000);
+    const subscription = await tx.organizationSubscription.create({
+      data: {
+        organizationId: organization.id, planId: plan.id, status: "TRIALING",
+        billingInterval: "MONTHLY", currency: plan.currency, unitPrice: plan.monthlyPrice,
+        trialStartsAt: now, trialEndsAt, currentPeriodStartsAt: now,
+        currentPeriodEndsAt: trialEndsAt, createdBy: userId
+      }
+    });
     await tx.auditLog.create({
       data: {
         actorUserId: userId, organizationId: organization.id, schoolId: school.id,
         action: "organization.onboarded", resourceType: "Organization",
-        resourceId: organization.id, outcome: "SUCCESS"
+        resourceId: organization.id, outcome: "SUCCESS",
+        metadata: { planKey: plan.key, subscriptionId: subscription.id, trialEndsAt: trialEndsAt.toISOString() }
       }
     });
-    return { organization, school };
-  });
+    return { organization, school, subscription: { id: subscription.id, status: subscription.status, planKey: plan.key, trialEndsAt } };
+  }); } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+      return res.status(409).json({ error: "An organization with this slug or a school with this code already exists" });
+    }
+    throw error;
+  }
+  if (!result) return res.status(400).json({ error: "Choose an available trial plan that includes academic configuration" });
   return res.status(201).json({ data: result });
 }));
 
@@ -194,6 +217,14 @@ organizationRouter.post("/:organizationId/schools", asyncRoute(async (req, res) 
   }
   const parsed = createSchoolSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "Invalid school details" });
+  const entitlement = await resolveEntitlement(organizationId, "schools");
+  const planIncludesSchoolProvisioning = entitlement.source === "plan" && entitlement.limit !== null && entitlement.limit !== undefined;
+  if (!entitlement.enabled && !planIncludesSchoolProvisioning) return res.status(402).json({ error: "The active subscription does not include school provisioning" });
+  const limit = entitlement.limit === null || entitlement.limit === undefined ? null : Number(entitlement.limit);
+  const activeSchoolCount = await withTenantContext(prisma, { organizationId, userId }, tx => tx.school.count({ where: { organizationId, lifecycleStatus: { in: ["PROVISIONING", "ACTIVE", "SUSPENDED"] } } }));
+  if (limit !== null && Number.isFinite(limit) && activeSchoolCount >= limit) {
+    return res.status(409).json({ error: "The active subscription school limit has been reached", limit, current: activeSchoolCount });
+  }
   const school = await withTenantContext(prisma, { organizationId, userId }, tx =>
     tx.school.create({ data: { ...parsed.data, organizationId, isActive: true, lifecycleStatus: "ACTIVE" } })
   );
@@ -306,7 +337,7 @@ organizationRouter.post("/invitations/accept", asyncRoute(async (req, res) => {
   const result = await prisma.$transaction(async tx => {
     // Serialize acceptance attempts on this token so duplicate submissions cannot
     // create duplicate membership/role assignment records.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${tokenHash}, 0))`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${tokenHash}, 0))::text`;
     await tx.$executeRaw`SELECT set_config('app.organization_invitation_token_hash', ${tokenHash}, true)`;
     const invitation = await tx.organizationInvitation.findUnique({ where: { tokenHash } });
     await tx.$executeRaw`SELECT set_config('app.organization_invitation_token_hash', '', true)`;

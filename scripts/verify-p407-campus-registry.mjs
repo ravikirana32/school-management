@@ -9,7 +9,7 @@ const checks=[
  ['campus archive endpoint exists',route.includes('schoolConfigRouter.delete("/:organizationId/:schoolId/campus-registry/:campusId"')],
  ['routes enforce school settings permission',route.includes('campus-registry') && route.includes('requirePermission(s, res, "school.settings.manage")')],
  ['campus fields are validated and length limited',route.includes('campusCode.length > 40') && route.includes('name.length > 160') && route.includes('description.length > 500')],
- ['status limited to active/inactive on request',route.includes('["ACTIVE", "INACTIVE"].includes(status)')],
+ ['status limited to active/inactive on request',route.includes('["ACTIVE", "INACTIVE"].includes(status)') || route.includes('status !== "ACTIVE" && status !== "INACTIVE"')],
  ['campus creation uses tenant-context transaction',route.includes('INSERT INTO "SchoolCampus"') && route.includes('withTenantContext(prisma, s, async tx =>')],
  ['campus updates tenant/school scoped',route.includes('AND "schoolId"=${s.schoolId} AND "id"=${campusId}')],
  ['archiving is soft and status based',route.includes('SET "status"=\'ARCHIVED\',"isMain"=FALSE')],

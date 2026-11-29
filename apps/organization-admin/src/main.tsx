@@ -6,6 +6,7 @@ import './design-system.css';
 type Organization = { id: string; name: string; slug: string; country: string; timezone?: string; lifecycleStatus?: string; isActive?: boolean };
 type School = { id: string; name: string; code: string; timezone?: string; lifecycleStatus?: string; isActive?: boolean };
 type Invitation = { id: string; schoolId: string | null; email: string; roleKey: string; expiresAt: string; acceptedAt: string | null; revokedAt: string | null; createdAt: string; status: 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED' };
+type TrialPlan = { key: string; name: string; monthlyPrice: number | string; currency: string; trialDays: number; entitlements?: Record<string, unknown> };
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080/api/v1').replace(/\/+$/, '');
 type MfaStatus = { enrolled: boolean; policy: { required: boolean; enrollmentRequired: boolean; challengeRequired: boolean } };
 
@@ -34,6 +35,8 @@ function App() {
   const [inviteRole, setInviteRole] = useState('SCHOOL_ADMIN');
   const [inviteSchool, setInviteSchool] = useState('');
   const [acceptToken, setAcceptToken] = useState(() => new URLSearchParams(window.location.hash.replace(/^#/, '')).get('token') ?? '');
+  const [trialPlans, setTrialPlans] = useState<TrialPlan[]>([]);
+  const [newOrganization, setNewOrganization] = useState({ organizationName: '', organizationSlug: '', country: 'IN', schoolName: '', schoolCode: '', planKey: '' });
   async function callApi<T>(path: string, init?: RequestInit, accessToken = token): Promise<T> {
     const requestHeaders = new Headers(init?.headers);
     requestHeaders.set('Authorization', `Bearer ${accessToken}`);
@@ -49,6 +52,13 @@ function App() {
     try {
       const rows = await callApi<Organization[]>('/organizations', undefined, accessToken);
       setOrganizations(rows);
+      const planResponse = await fetch(`${API_BASE}/billing/plans`);
+      const planPayload = await planResponse.json().catch(() => ({}));
+      const eligiblePlans = planResponse.ok && Array.isArray(planPayload.data)
+        ? (planPayload.data as TrialPlan[]).filter(plan => plan.trialDays > 0 && plan.entitlements?.academicConfiguration === true)
+        : [];
+      setTrialPlans(eligiblePlans);
+      setNewOrganization(current => ({ ...current, planKey: eligiblePlans.some(plan => plan.key === current.planKey) ? current.planKey : eligiblePlans[0]?.key ?? '' }));
       const next = selectedOrg && rows.some(o => o.id === selectedOrg) ? selectedOrg : rows[0]?.id ?? '';
       setSelectedOrg(next);
       if (next) await loadSchools(next, accessToken);
@@ -171,6 +181,17 @@ function App() {
     } catch (e) { setError(e instanceof Error ? e.message : 'Unable to create school'); }
     finally { setSaving(false); }
   }
+  async function createFirstOrganization(event: FormEvent) {
+    event.preventDefault(); setSaving(true); setError('');
+    try {
+      const result = await callApi<{ organization: Organization; school: School; subscription: { status: string; planKey: string; trialEndsAt: string } }>('/organizations/onboard', {
+        method: 'POST', body: JSON.stringify({ ...newOrganization, timezone, organizationSlug: newOrganization.organizationSlug.trim().toLowerCase(), schoolCode: newOrganization.schoolCode.trim().toUpperCase() })
+      });
+      await loadOrganizations(token);
+      setMessage(`${result.organization.name} and ${result.school.name} are ready. ${result.subscription.planKey} trial is active through ${new Date(result.subscription.trialEndsAt).toLocaleDateString()}.`);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to create the organization and first school'); }
+    finally { setSaving(false); }
+  }
   const organization = organizations.find(o => o.id === selectedOrg);
   const mfaPending = Boolean(token && mfaStatus?.policy?.required && (mfaStatus.policy.enrollmentRequired || mfaStatus.policy.challengeRequired));
 
@@ -230,7 +251,18 @@ function App() {
       <section className="panel create-panel"><h2>Organization invitations</h2><p>Invite organization administrators or school members. Invitation tokens are never displayed in this workspace.</p><form onSubmit={createInvitation}><div className="form-grid"><label>Invite email<input required type="email" maxLength={254} value={inviteEmail} onChange={e => setInviteEmail(e.target.value)} placeholder="person@example.com" /></label><label>Role<select value={inviteRole} onChange={e => setInviteRole(e.target.value)}><option value="ORG_ADMIN">Organization administrator</option><option value="SCHOOL_ADMIN">School administrator</option><option value="TEACHER">Teacher</option><option value="PARENT">Parent</option><option value="ACCOUNTANT">Accountant</option></select></label>{inviteRole !== 'ORG_ADMIN' && <label>School<select required value={inviteSchool} onChange={e => setInviteSchool(e.target.value)}><option value="">Select school</option>{schools.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>}</div><button className="primary" disabled={saving || loading || !selectedOrg || !inviteEmail.trim() || (inviteRole !== 'ORG_ADMIN' && !inviteSchool)}>{saving ? 'Saving…' : 'Create invitation'}</button></form><div className="school-list" aria-label="Invitations">{invitations.length ? invitations.map(inv => <article className="school-row" key={inv.id}><div className="school-main"><strong>{inv.email}</strong><small>{inv.roleKey} · {schools.find(s => s.id === inv.schoolId)?.name ?? (inv.schoolId ? 'School' : 'Organization-wide')} · Expires {new Date(inv.expiresAt).toLocaleDateString()}</small></div><span className={`status-pill ${inv.status !== 'PENDING' ? 'inactive' : ''}`}>{inv.status}</span>{inv.status === 'PENDING' && <button type="button" disabled={saving} onClick={() => void revokeInvitation(inv.id)}>Revoke</button>}</article>) : <div className="empty-state">No invitations yet.</div>}</div></section>
       <section className="panel create-panel"><h2>Add a school</h2><p>Create a new school within the selected organization.</p><form onSubmit={createSchool}><div className="form-grid"><label>School name<input required minLength={2} maxLength={160} value={schoolName} onChange={e => setSchoolName(e.target.value)} placeholder="e.g. Vinra Public School" /></label><label>School code<input required minLength={2} maxLength={30} pattern="[A-Za-z0-9\-]+" value={schoolCode} onChange={e => setSchoolCode(e.currentTarget.value.toUpperCase())} placeholder="e.g. VINRA-01" /></label><label>Timezone<select value={timezone} onChange={e => setTimezone(e.target.value)}><option>Asia/Kolkata</option><option>Asia/Dubai</option><option>Asia/Singapore</option><option>Europe/London</option><option>America/New_York</option><option>UTC</option></select></label></div><button className="primary" disabled={saving || loading || !selectedOrg || !schoolName.trim() || !schoolCode.trim()}>{saving ? 'Creating…' : 'Create school'}</button></form></section>
     </section>}
-    {organizations.length === 0 && <section className="panel empty-state">Your account is signed in, but it has no active organization memberships.</section>}
+    {organizations.length === 0 && <>
+      <section className="panel empty-state">Your account is signed in, but it has no active organization memberships. Create an organization and its first school to begin setup.</section>
+      <section className="panel create-panel"><h2>Create your organization and first school</h2><p>The selected trial plan and its entitlements will be attached atomically with the organization, school, owner memberships, and administrator roles.</p><form onSubmit={event => void createFirstOrganization(event)}><div className="form-grid">
+        <label>Organization name<input required minLength={2} maxLength={160} value={newOrganization.organizationName} onChange={event => setNewOrganization(value => ({ ...value, organizationName: event.target.value }))} /></label>
+        <label>Organization slug<input required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={80} value={newOrganization.organizationSlug} onChange={event => setNewOrganization(value => ({ ...value, organizationSlug: event.target.value.toLowerCase() }))} /></label>
+        <label>Country code<input required pattern="[A-Za-z]{2}" maxLength={2} value={newOrganization.country} onChange={event => setNewOrganization(value => ({ ...value, country: event.target.value.toUpperCase() }))} /></label>
+        <label>First school name<input required minLength={2} maxLength={160} value={newOrganization.schoolName} onChange={event => setNewOrganization(value => ({ ...value, schoolName: event.target.value }))} /></label>
+        <label>First school code<input required pattern="[A-Za-z0-9-]{2,30}" maxLength={30} value={newOrganization.schoolCode} onChange={event => setNewOrganization(value => ({ ...value, schoolCode: event.target.value.toUpperCase() }))} /></label>
+        <label>Trial plan<select required value={newOrganization.planKey} onChange={event => setNewOrganization(value => ({ ...value, planKey: event.target.value }))}><option value="">Select a plan</option>{trialPlans.map(plan => <option key={plan.key} value={plan.key}>{plan.name} · {plan.trialDays}-day trial · {plan.currency} {Number(plan.monthlyPrice).toLocaleString()}/month</option>)}</select></label>
+        <label>Timezone<select value={timezone} onChange={event => setTimezone(event.target.value)}><option>Asia/Kolkata</option><option>Asia/Dubai</option><option>Asia/Singapore</option><option>Europe/London</option><option>America/New_York</option><option>UTC</option></select></label>
+      </div><button className="primary" disabled={saving || loading || !newOrganization.organizationName.trim() || !newOrganization.organizationSlug.trim() || !newOrganization.schoolName.trim() || !newOrganization.schoolCode.trim() || !newOrganization.planKey}>{saving ? 'Creating organization…' : 'Create organization and start trial'}</button></form></section>
+    </>}
     <footer>Organization Admin · Basic functional coverage · Cycle 1</footer>
   </main>;
 }

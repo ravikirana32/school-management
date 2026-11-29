@@ -6,7 +6,7 @@ const checks = [
  ['each check carries a configuration description', ['School identity','Active academic year','Academic terms','Default school calendar','Working days','Attendance policy','Grading policy'].every(x=>route.includes(`title: "${x}"`))],
  ['each check includes remediation guidance', (route.match(/remediation: "/g)||[]).length >= 7],
  ['remediation is returned from server readiness payload', route.includes('return { checks: orchestratedChecks, completeCount, totalCount: orchestratedChecks.length, percent:')],
- ['UI consumes check metadata from server', ui.includes('const details = (key: string) => checkMap.get(key) || {}')],
+ ['UI consumes check metadata from server', ui.includes('const details = (key: string): OnboardingReadinessCheck => checkMap.get(key) ?? { key }')],
  ['UI renders next-step remediation on active incomplete step', ui.includes('Next: {currentStep.remediation}')],
  ['UI renders remediation in all-steps view', ui.includes('Next: {item.remediation}')],
  ['completed steps do not show remediation prompts', ui.includes('!currentStep.complete && currentStep.remediation') && ui.includes('!item.complete && item.remediation')],

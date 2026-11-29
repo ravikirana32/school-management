@@ -4,7 +4,7 @@ const workspace = readFileSync('apps/school-admin/src/OnboardingWorkspace.tsx', 
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
 const checks = [
   ['Checklist entries declare prerequisite keys', workspace.includes('prerequisites: string[]') && workspace.includes('const prerequisites = (key: string, fallback: string[])')],
-  ['Academic year requires school profile', workspace.includes('prerequisites("academic-year", ["profile"])')],
+  ['Academic year requires school profile and subscription entitlement', workspace.includes('prerequisites("academic-year", ["profile", "subscription"])')],
   ['Terms require active academic year', workspace.includes('prerequisites("terms", ["academic-year"])')],
   ['Default calendar requires profile and academic year', workspace.includes('prerequisites("calendar", ["profile", "academic-year"])')],
   ['Working days require school profile', workspace.includes('prerequisites("working-days", ["profile"])')],

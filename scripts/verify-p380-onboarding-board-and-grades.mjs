@@ -14,7 +14,7 @@ const checks = [
   ['grade levels depend on board profile', ui.includes('prerequisites("grade-levels", ["board-profile"])')],
   ['curriculum workspace is the configuration navigation target', ui.includes('actionTab: "curriculum"')],
   ['grading policy depends on active year and grade configuration', ui.includes('prerequisites("grading-policy", ["profile", "academic-year", "grade-levels"])')],
-  ['server resume step lookup includes the current eleven steps', ui.includes('["profile", "board-profile", "academic-year", "terms", "grade-levels", "rooms", "fee-structures", "calendar", "working-days", "attendance-policy", "grading-policy"]')],
+  ['server resume step lookup includes the current twelve steps', ui.includes('["profile", "subscription", "board-profile", "academic-year", "terms", "grade-levels", "rooms", "fee-structures", "calendar", "working-days", "attendance-policy", "grading-policy"]')],
 ];
 let failures=0;
 for (const [label, ok] of checks) { console.log(`${ok?'PASS':'FAIL'} ${label}`); if(!ok) failures++; }

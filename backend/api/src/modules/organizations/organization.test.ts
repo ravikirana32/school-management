@@ -7,7 +7,7 @@ describe("P04 organization validation", () => {
   it("normalizes organization slug and school code", () => {
     const parsed = onboardOrganizationSchema.parse({
       organizationName: "North Star Education", organizationSlug: "North-Star",
-      schoolName: "North Star Public School", schoolCode: "nsp"
+      schoolName: "North Star Public School", schoolCode: "nsp", planKey: "STARTER"
     });
     expect(parsed.organizationSlug).toBe("north-star");
     expect(parsed.schoolCode).toBe("NSP");

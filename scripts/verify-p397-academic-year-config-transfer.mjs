@@ -19,12 +19,12 @@ check('term sequence validation exists', /sequence must be 1–20/.test(transfer
 check('duplicate term sequence validation exists', /duplicate term sequence/.test(transfer));
 check('term type whitelist exists', /unsupported termType/.test(transfer));
 check('term date bounds within year enforced', /dates must be valid and within the academic year/.test(transfer));
-check('workspace exports academic year terms from API', /read\(`\/academic-years\//.test(workspace) && /terms\.map\(\(term/.test(workspace));
+check('workspace exports academic year terms from API', workspace.includes("const terms = await read(`/academic-years/${encodeURIComponent(year.id)}/terms`)") && /terms\.map\(term/.test(workspace));
 check('preview rejects existing school year codes', /existingCodes[\s\S]*already exists in this school/.test(workspace));
 check('academic apply creates years and nested terms', /write\("\/academic-years", "POST"[\s\S]*write\(`\/academic-years\//.test(workspace));
 check('academic apply permission gate is specific', /academics\.manage/.test(workspace));
 check('academic import is atomic and reports rollback on failure', /single server-side database transaction/.test(workspace) && /server transaction was rolled back/.test(workspace));
-check('imported year defaults not-current to avoid source state mutation', /makeCurrent: raw\.makeCurrent \?\? false/.test(fs.readFileSync('backend/api/src/modules/schools/school-config.routes.ts','utf8')));
+check('imported year defaults not-current to avoid source state mutation', /makeCurrent: year\.makeCurrent \?\? false/.test(fs.readFileSync('backend/api/src/modules/schools/school-config.routes.ts','utf8')));
 check('existing year records are not updated or deleted', /Existing records will not be modified/.test(workspace));
 for (const item of checks) console.log(`${item.pass?'PASS':'FAIL'} ${item.label}`);
 console.log(`RESULT ${checks.filter(x=>x.pass).length}/${checks.length}`);

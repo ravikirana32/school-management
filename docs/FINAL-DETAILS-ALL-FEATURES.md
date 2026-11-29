@@ -33,6 +33,8 @@ The following original feature inventory is retained as the detailed domain base
 **Baseline archive:** `school-management-saas-P358-cumulative.zip`  
 **Purpose:** This document is the master functional inventory and Cycle 2 (C2) implementation plan. Work phase-by-phase from this document. Preserve existing code; audit before reworking. A feature is not considered complete merely because a model, route, screen, or static verifier exists.
 
+**Phase 2 status addendum (2026-11-29):** The roadmap's organization-to-school provisioning and onboarding phase is complete. Restricted-role PostgreSQL acceptance P591 exercised first-tenant/trial creation, invitations and school discovery, persisted 12-step readiness, entitlement/prerequisite enforcement, campus inheritance and tenant isolation. See the Phase 2 closure in `SCHOOL-MANAGEMENT-SAAS-MASTER-FUNCTIONALITY-ROADMAP.md`; historical F03 gap entries in this inventory remain as a record of earlier findings. Phase 3 is the next pending phase and has not been started.
+
 
 ## 1. Baseline assessment and rules
 

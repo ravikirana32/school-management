@@ -32,7 +32,7 @@ const checks = [
   ['academic import handles nested terms and counts created terms', /year\.terms/.test(route) && /createdTerms\+\+/.test(route) && /createdTerms/.test(route)],
   ['portable calendar transfer maps to target-school current year', /Portable transfer IDs may belong to the source school/.test(route) && /prereq\.currentYear/.test(route)],
   ['calendar event writes occur within same transaction as calendar creation', /tx\.schoolCalendar\.create/.test(route) && /tx\.calendarEvent\.create/.test(route)],
-  ['transfer audit is written inside the import transaction', /const auditTransfer = \(metadata: any\) => tx\.auditLog\.create/.test(route) && (route.match(/await auditTransfer\(metadata\)/g) || []).length === 5],
+  ['transfer audit is written inside the import transaction', /const auditTransfer = \(metadata: Prisma\.InputJsonValue\) => tx\.auditLog\.create/.test(route) && (route.match(/await auditTransfer\(metadata\)/g) || []).length === 5],
 ];
 let failed = 0;
 for (const [label, ok] of checks) { console.log(`${ok ? 'PASS' : 'FAIL'}: ${label}`); if (!ok) failed++; }

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useSchoolAdminSession } from "./SchoolAdminSession";
 
-type ChecklistItem = { key: string; title: string; description: string; remediation?: string; complete: boolean; actionTab: "profile" | "academic" | "calendar" | "working" | "policies" | "curriculum" | "timetable" | "fees"; prerequisites: string[] };
+type ChecklistItem = { key: string; title: string; description: string; remediation?: string; complete: boolean; actionTab: "profile" | "academic" | "calendar" | "working" | "policies" | "curriculum" | "timetable" | "fees" | "billing"; prerequisites: string[] };
 type OnboardingReadinessCheck = { key: string; complete?: boolean; prerequisites?: string[]; description?: string; remediation?: string };
 type OnboardingAssignment = { taskKey: string; assignedToUserId: string };
 
@@ -97,8 +97,9 @@ export function OnboardingWorkspace({ onNavigate }: { onNavigate: (tab: string) 
       setServerNextIncompleteKey(typeof readiness?.nextIncompleteKey === "string" ? readiness.nextIncompleteKey : null);
       setItems([
         { key: "profile", title: "Complete school identity", description: details("profile").description || "Display and legal name, location and school identity details.", remediation: details("profile").remediation, complete: isComplete("profile"), actionTab: "profile", prerequisites: prerequisites("profile", []) },
+        { key: "subscription", title: "Choose a subscription plan", description: details("subscription").description || "Activate an eligible plan before configuring academic setup.", remediation: details("subscription").remediation, complete: isComplete("subscription"), actionTab: "billing", prerequisites: prerequisites("subscription", []) },
         { key: "board-profile", title: "Set board affiliation", description: details("board-profile").description || "Select the school's board or curriculum framework.", remediation: details("board-profile").remediation, complete: isComplete("board-profile"), actionTab: "curriculum", prerequisites: prerequisites("board-profile", ["profile"]) },
-        { key: "academic-year", title: "Set an active academic year", description: details("academic-year").description || "Create and activate the current academic year.", remediation: details("academic-year").remediation, complete: isComplete("academic-year"), actionTab: "academic", prerequisites: prerequisites("academic-year", ["profile"]) },
+        { key: "academic-year", title: "Set an active academic year", description: details("academic-year").description || "Create and activate the current academic year.", remediation: details("academic-year").remediation, complete: isComplete("academic-year"), actionTab: "academic", prerequisites: prerequisites("academic-year", ["profile", "subscription"]) },
         { key: "terms", title: "Configure academic terms", description: details("terms").description || "Add at least one term to an academic year.", remediation: details("terms").remediation, complete: isComplete("terms"), actionTab: "academic", prerequisites: prerequisites("terms", ["academic-year"]) },
         { key: "grade-levels", title: "Configure grade levels", description: details("grade-levels").description || "Create the school's active grade or level list.", remediation: details("grade-levels").remediation, complete: isComplete("grade-levels"), actionTab: "curriculum", prerequisites: prerequisites("grade-levels", ["board-profile"]) },
         { key: "rooms", title: "Configure rooms and resources", description: details("rooms").description || "Create at least one active room or classroom resource.", remediation: details("rooms").remediation, complete: isComplete("rooms"), actionTab: "timetable", prerequisites: prerequisites("rooms", ["profile", "grade-levels"]) },
@@ -108,7 +109,7 @@ export function OnboardingWorkspace({ onNavigate }: { onNavigate: (tab: string) 
         { key: "attendance-policy", title: "Configure attendance policy", description: details("attendance-policy").description || "Review and save the school's attendance rules.", remediation: details("attendance-policy").remediation, complete: isComplete("attendance-policy"), actionTab: "policies", prerequisites: prerequisites("attendance-policy", ["profile", "academic-year"]) },
         { key: "grading-policy", title: "Configure grading policy", description: details("grading-policy").description || "Set grading scale, passing threshold and precision.", remediation: details("grading-policy").remediation, complete: isComplete("grading-policy"), actionTab: "policies", prerequisites: prerequisites("grading-policy", ["profile", "academic-year", "grade-levels"]) }
       ]);
-      if (serverStepKey) { const stepIndex = ["profile", "board-profile", "academic-year", "terms", "grade-levels", "rooms", "fee-structures", "calendar", "working-days", "attendance-policy", "grading-policy"].indexOf(serverStepKey); if (stepIndex >= 0) setFocusedStep(stepIndex); }
+      if (serverStepKey) { const stepIndex = ["profile", "subscription", "board-profile", "academic-year", "terms", "grade-levels", "rooms", "fee-structures", "calendar", "working-days", "attendance-policy", "grading-policy"].indexOf(serverStepKey); if (stepIndex >= 0) setFocusedStep(stepIndex); }
       setLastUpdated(new Date());
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to load school onboarding readiness.");

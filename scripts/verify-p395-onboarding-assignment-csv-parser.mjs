@@ -3,7 +3,7 @@ const source = fs.readFileSync(new URL('../apps/school-admin/src/OnboardingWorks
 const checks = [
   ['Parser is defined for onboarding CSV import', /function parseCsv\(text: string\): string\[\]\[\]/.test(source)],
   ['Quoted fields are supported', /if \(quoted\)/.test(source)],
-  ['Escaped double quotes are decoded', /text\[index \+ 1\] === '\\"'/.test(source)],
+  ['Escaped double quotes are decoded', /text\[index \+ 1\] === '"'/.test(source)],
   ['Quoted commas are retained inside fields', /else field \+= char/.test(source)],
   ['Quoted line breaks are retained inside fields', /else field \+= char/.test(source)],
   ['CRLF row separators are normalized', /char === '\\r' && text\[index \+ 1\] === '\\n'/.test(source)],

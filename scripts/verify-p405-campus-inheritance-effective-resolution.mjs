@@ -6,7 +6,7 @@ const checks=[
  ['effective endpoint exposed',routes.includes('/campus-inheritance/effective/:campusId')],
  ['endpoint requires settings permission',routes.includes('requirePermission(s, res, "school.settings.manage")')],
  ['records queried tenant/school scoped',/WHERE "organizationId"=\$\{s\.organizationId\} AND "schoolId"=\$\{s\.schoolId\}/.test(routes)],
- ['parent chain traversed',routes.includes('cursor = doc.parentCampusId ?? null')],
+ ['parent chain traversed',routes.includes('cursor = typeof doc.parentCampusId === "string" ? doc.parentCampusId : null')],
  ['visited set detects cycles',routes.includes('visited.has(cursor)')],
  ['missing target and parent are rejected',routes.includes('Campus ${campusId} was not found.')&&routes.includes('Parent campus ${cursor} was not found.')],
  ['duplicate records detected',routes.includes('Duplicate campus document ${row.campusId}.')],

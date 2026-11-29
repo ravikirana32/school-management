@@ -6,7 +6,8 @@ export const onboardOrganizationSchema = z.object({
   country: z.string().trim().length(2).default("IN"),
   timezone: z.string().trim().min(3).max(80).default("Asia/Kolkata"),
   schoolName: z.string().trim().min(2).max(160),
-  schoolCode: z.string().trim().toUpperCase().regex(/^[A-Z0-9-]{2,30}$/)
+  schoolCode: z.string().trim().toUpperCase().regex(/^[A-Z0-9-]{2,30}$/),
+  planKey: z.string().trim().min(2).max(60)
 }).strict();
 
 export const createSchoolSchema = z.object({

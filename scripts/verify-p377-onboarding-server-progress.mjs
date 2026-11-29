@@ -11,7 +11,7 @@ const checks = [
   ['progress PUT route', api.includes('schoolOnboardingProgress.upsert')],
   ['active school membership enforced', api.includes('const s = await scope(req, res); if (!s) return;')],
   ['permission gate on write', api.includes('requirePermission(s, res, "school.settings.manage")')],
-  ['step allowlist validation', api.includes('onboardingStepKeys.includes(currentStepKey as any)')],
+  ['step allowlist validation', api.includes('onboardingStepKeys.some(step => step === currentStepKey)')],
   ['saved step attributed to user', api.includes('lastSavedBy: s.userId')],
   ['admin fetches server resume position', ui.includes('read("/onboarding-progress")')],
   ['admin writes current step position', ui.includes('method: "PUT"') && ui.includes('currentStepKey: currentStep.key')],
