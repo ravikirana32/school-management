@@ -8,7 +8,7 @@
 
 This is the consolidated feature/functionality-wise gap register. It includes all original ID-bearing gap records (open, partial, ready-for-verification, blocked and other tracked states) plus every unnumbered open checkbox entry. Source descriptions and status wording are preserved verbatim. The category assignment is keyword-assisted; it does not mean every item in a category is wholly unimplemented. A gap may represent a missing workflow, partial functionality, integration, hardening, test, migration, runtime evidence or independent acceptance. No gap is closed by this reorganization.
 
-**Phase status addendum (2026-11-29):** Phase 2 (organization-to-school provisioning and onboarding) is complete per `SCHOOL-MANAGEMENT-SAAS-MASTER-FUNCTIONALITY-ROADMAP.md`. Historical P376/P394/P405–P410 rows below retain their original wording and are not a current Phase 2 checklist; the phase closure includes restricted-role runtime acceptance P591 and the roadmap records its scope and evidence. Later phases, including Phase 3, remain pending.
+**Phase status addendum (2026-11-29):** Phase 2 (organization-to-school provisioning and onboarding) and Phase 3 (public admission to enrolled student) are complete per `SCHOOL-MANAGEMENT-SAAS-MASTER-FUNCTIONALITY-ROADMAP.md`, with restricted-role runtime acceptances P591 and P592. Historical phase-tagged rows below retain their original wording and are not the current phase checklist; broader gaps in those domains may remain. Phase 4 is next pending.
 
 ## Category counts
 

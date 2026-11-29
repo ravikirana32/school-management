@@ -167,7 +167,7 @@ admissionPublicRouter.post(publicBase+"/status/:trackingToken/offers/:offerId/re
  if(a.status!=="OFFERED")return res.status(409).json({error:"Application is not awaiting an offer response",code:"ADMISSIONS_OFFER_RESPONSE_NOT_ALLOWED"});
  const now=new Date();
  const result=await withTenantContext(prisma,{organizationId,schoolId,userId:"PUBLIC_ADMISSIONS"},async tx=>{
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${schoolId+":" +a.id+":public-offer-response"})::bigint)`;
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${schoolId+":" +a.id+":public-offer-response"})::bigint)::text`;
   const offer=await tx.admissionOffer.findFirst({where:{id:req.params.offerId,organizationId,schoolId,applicationId:a.id,status:"OFFERED"}});
   if(!offer)throw Object.assign(new Error("Open offer not found"),{status:404,code:"ADMISSIONS_OFFER_NOT_FOUND"});
   const fresh=await tx.admissionApplication.findFirst({where:{id:a.id,organizationId,schoolId,status:"OFFERED"},select:{id:true,applicationNumber:true,status:true}});
@@ -205,7 +205,7 @@ admissionPublicRouter.post(publicBase+"/status/:trackingToken/withdraw",wrap(asy
  if(!withdrawable.some(status=>status===a.status))return res.status(409).json({error:"This application cannot be withdrawn at its current stage",code:"ADMISSIONS_WITHDRAWAL_NOT_ALLOWED",status:a.status});
  const now=new Date();
  const result=await withTenantContext(prisma,{organizationId,schoolId,userId:"PUBLIC_ADMISSIONS"},async tx=>{
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${schoolId+":" +a.id+":applicant-withdrawal"})::bigint)`;
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${schoolId+":" +a.id+":applicant-withdrawal"})::bigint)::text`;
   const fresh=await tx.admissionApplication.findFirst({where:{id:a.id,organizationId,schoolId,status:{in:withdrawable}},select:{id:true,status:true,applicationNumber:true}});
   if(!fresh)throw Object.assign(new Error("Application state changed; refresh and try again"),{status:409,code:"ADMISSIONS_WITHDRAWAL_CONFLICT"});
   const updated=await tx.admissionApplication.update({where:{id:a.id},data:{status:"WITHDRAWN",publicTrackingTokenRevokedAt:now}});

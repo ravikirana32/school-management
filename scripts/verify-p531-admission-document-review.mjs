@@ -9,7 +9,7 @@ const checks=[
  ['policy returns structured errors',policy.includes('code: string; message: string')],
  ['conditional update guard includes current status',policy.includes('status: current')],
  ['conditional update guard includes clean scan state',policy.includes('securityStatus: "CLEAN"')],
- ['review route invokes policy',routes.includes('validateAdmissionDocumentReview({target:p.data.status,current:d.status,securityStatus:d.securityStatus,reviewNotes:p.data.reviewNotes})')],
+ ['review route invokes policy',routes.includes('validateAdmissionDocumentReview({target:p.data.status,current:d.status,securityStatus:d.securityStatus,reviewNotes:p.data.reviewNotes??null})')],
  ['review route uses compare-and-set update',routes.includes('admissionApplicationDocument.updateMany({where:admissionDocumentReviewUpdateWhere(d.id,d.status)')],
  ['concurrent review returns stable conflict code',routes.includes('ADMISSION_DOCUMENT_REVIEW_CONFLICT')],
  ['reviewed row reload scoped to application tenant',routes.includes('applicationId:a.id,organizationId:s.organizationId,schoolId:s.schoolId')],

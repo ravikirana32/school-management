@@ -124,8 +124,8 @@ app.use("/api/v1/finance", financeConfigurationRouter);
 app.use("/api/v1/curriculum", curriculumRouter);
 
 app.use("/api/v1", studentRouter);
-app.use("/api/v1", admissionRouter);
 app.use("/api/v1", admissionPublicRouter);
+app.use("/api/v1", admissionRouter);
 app.use("/api/v1", staffRouter);
 app.use("/api/v1", teacherMembershipRouter);
 app.use("/api/v1", teacherTimetableRouter);
