@@ -510,10 +510,10 @@ schoolConfigRouter.put("/:organizationId/:schoolId/profile", asyncRoute(async (r
     create: withoutUndefined({ ...parsed.data, organizationId: s.organizationId, schoolId: s.schoolId, displayName: parsed.data.displayName }),
     update: withoutUndefined(parsed.data)
   }));
-  await prisma.auditLog.create({
+  await withTenantContext(prisma, s, tx => tx.auditLog.create({
     data: { actorUserId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId,
       action: "school.profile.updated", resourceType: "SchoolProfile", resourceId: result.id, outcome: "SUCCESS" }
-  });
+  }));
   return res.json({ data: result });
 }));
 

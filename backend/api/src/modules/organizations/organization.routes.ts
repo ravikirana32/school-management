@@ -51,23 +51,11 @@ organizationRouter.post("/onboard", asyncRoute(async (req, res) => {
     await tx.schoolMembership.create({
       data: { userId, organizationId: organization.id, schoolId: school.id, status: "ACTIVE", joinedAt: new Date() }
     });
-    const orgOwnerRole = await tx.role.upsert({
-      where: { key: "ORG_OWNER" },
-      create: { key: "ORG_OWNER", name: "Organization Owner", scopeType: "ORGANIZATION", isSystem: true },
-      update: {}
-    });
-    const schoolAdminRole = await tx.role.upsert({
-      where: { key: "SCHOOL_ADMIN" },
-      create: { key: "SCHOOL_ADMIN", name: "School Administrator", scopeType: "SCHOOL", isSystem: true },
-      update: {}
-    });
-    const schoolPermissions = await tx.permission.findMany({ select: { id: true } });
-    if (schoolPermissions.length) {
-      await tx.rolePermission.createMany({
-        data: schoolPermissions.map(permission => ({ roleId: schoolAdminRole.id, permissionId: permission.id })),
-        skipDuplicates: true,
-      });
-    }
+    const [orgOwnerRole, schoolAdminRole] = await Promise.all([
+      tx.role.findUnique({ where: { key: "ORG_OWNER" } }),
+      tx.role.findUnique({ where: { key: "SCHOOL_ADMIN" } })
+    ]);
+    if (!orgOwnerRole || !schoolAdminRole) throw new Error("Required system roles are not seeded");
     await tx.userRoleAssignment.createMany({ data: [
       { userId, roleId: orgOwnerRole.id, scopeType: "ORGANIZATION", organizationId: organization.id, assignedBy: userId },
       { userId, roleId: schoolAdminRole.id, scopeType: "SCHOOL", organizationId: organization.id, schoolId: school.id, assignedBy: userId }
@@ -209,13 +197,13 @@ organizationRouter.post("/:organizationId/schools", asyncRoute(async (req, res) 
   const school = await withTenantContext(prisma, { organizationId, userId }, tx =>
     tx.school.create({ data: { ...parsed.data, organizationId, isActive: true, lifecycleStatus: "ACTIVE" } })
   );
-  await prisma.auditLog.create({
+  await withTenantContext(prisma, { organizationId, userId, schoolId: school.id }, tx => tx.auditLog.create({
     data: {
       actorUserId: userId, organizationId, schoolId: school.id,
       action: "organization.school.created", resourceType: "School",
       resourceId: school.id, outcome: "SUCCESS"
     }
-  });
+  }));
   return res.status(201).json({ data: school });
 }));
 
@@ -244,13 +232,15 @@ organizationRouter.post("/:organizationId/invitations", asyncRoute(async (req, r
     return res.status(503).json({ error: "Organization invitation delivery is not configured. Configure the notification email provider and organization admin invitation URL before inviting members." });
   }
   const token = opaqueToken();
-  const invitation = await prisma.organizationInvitation.create({
-    data: withoutUndefined({
-      organizationId, schoolId: parsed.data.schoolId, email: parsed.data.email,
-      roleKey: parsed.data.roleKey, tokenHash: hashToken(token), invitedBy: userId,
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+  const invitation = await withTenantContext(prisma, { organizationId, userId, ...(parsed.data.schoolId ? { schoolId: parsed.data.schoolId } : {}) }, tx =>
+    tx.organizationInvitation.create({
+      data: withoutUndefined({
+        organizationId, schoolId: parsed.data.schoolId, email: parsed.data.email,
+        roleKey: parsed.data.roleKey, tokenHash: hashToken(token), invitedBy: userId,
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+      })
     })
-  });
+  );
   const invitationUrl = `${env.ORGANIZATION_ADMIN_INVITATION_BASE_URL.replace(/\/+$/, "")}/accept-invitation#token=${encodeURIComponent(token)}`;
   try {
     const response = await fetch(env.NOTIFICATION_EMAIL_PROVIDER_URL, {
@@ -261,18 +251,20 @@ organizationRouter.post("/:organizationId/invitations", asyncRoute(async (req, r
     if (!response.ok) throw new Error(`Email provider returned HTTP ${response.status}`);
   } catch (error) {
     // Avoid leaving a pending invitation whose secret was never delivered.
-    await prisma.organizationInvitation.updateMany({ where: { id: invitation.id, acceptedAt: null }, data: { revokedAt: new Date() } });
-    await prisma.auditLog.create({ data: withoutUndefined({ actorUserId: userId, organizationId, schoolId: parsed.data.schoolId, action: "organization.invitation.delivery_failed", resourceType: "OrganizationInvitation", resourceId: invitation.id, outcome: "FAILURE", metadata: { providerFailure: error instanceof Error ? error.name : "UnknownError" } }) });
+    await withTenantContext(prisma, { organizationId, userId, ...(parsed.data.schoolId ? { schoolId: parsed.data.schoolId } : {}) }, tx =>
+      tx.organizationInvitation.updateMany({ where: { id: invitation.id, acceptedAt: null }, data: { revokedAt: new Date() } })
+    );
+    await withTenantContext(prisma, { organizationId, userId, ...(parsed.data.schoolId ? { schoolId: parsed.data.schoolId } : {}) }, tx => tx.auditLog.create({ data: withoutUndefined({ actorUserId: userId, organizationId, schoolId: parsed.data.schoolId, action: "organization.invitation.delivery_failed", resourceType: "OrganizationInvitation", resourceId: invitation.id, outcome: "FAILURE", metadata: { providerFailure: error instanceof Error ? error.name : "UnknownError" } }) }));
     return res.status(502).json({ error: "Invitation was not delivered. The invitation was safely revoked; please retry after checking email provider configuration." });
   }
-  await prisma.auditLog.create({
+  await withTenantContext(prisma, { organizationId, userId, ...(parsed.data.schoolId ? { schoolId: parsed.data.schoolId } : {}) }, tx => tx.auditLog.create({
     data: withoutUndefined({
       actorUserId: userId, organizationId, schoolId: parsed.data.schoolId,
       action: "organization.invitation.created", resourceType: "OrganizationInvitation",
       resourceId: invitation.id, outcome: "SUCCESS",
       metadata: { email: parsed.data.email, roleKey: parsed.data.roleKey, delivery: "SENT" }
     })
-  });
+  }));
   return res.status(202).json({ data: { invitationId: invitation.id, status: "SENT" }, message: "Invitation email sent. The invitation token is never returned by the API." });
 }));
 
@@ -315,7 +307,9 @@ organizationRouter.post("/invitations/accept", asyncRoute(async (req, res) => {
     // Serialize acceptance attempts on this token so duplicate submissions cannot
     // create duplicate membership/role assignment records.
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${tokenHash}, 0))`;
+    await tx.$executeRaw`SELECT set_config('app.organization_invitation_token_hash', ${tokenHash}, true)`;
     const invitation = await tx.organizationInvitation.findUnique({ where: { tokenHash } });
+    await tx.$executeRaw`SELECT set_config('app.organization_invitation_token_hash', '', true)`;
     if (!invitation || invitation.email !== user.email || invitation.acceptedAt || invitation.revokedAt || invitation.expiresAt <= new Date()) return null;
     await tx.$executeRaw`SELECT set_config('app.current_organization_id', ${invitation.organizationId}, true)`;
     await tx.$executeRaw`SELECT set_config('app.current_school_id', ${invitation.schoolId ?? ""}, true)`;
@@ -334,11 +328,10 @@ organizationRouter.post("/invitations/accept", asyncRoute(async (req, res) => {
       });
     }
     const scopeType = invitation.schoolId ? "SCHOOL" : "ORGANIZATION";
-    const role = await tx.role.upsert({
-      where: { key: invitation.roleKey },
-      create: { key: invitation.roleKey, name: invitation.roleKey.replaceAll("_", " "), scopeType, isSystem: true },
-      update: {}
-    });
+    const role = await tx.role.findUnique({ where: { key: invitation.roleKey } });
+    if (!role || role.scopeType !== scopeType) {
+      throw Object.assign(new Error("Invitation role is not configured"), { status: 409 });
+    }
     const existingRoleAssignment = await tx.userRoleAssignment.findFirst({
       where: { userId: user.id, roleId: role.id, scopeType, organizationId: invitation.organizationId, schoolId: invitation.schoolId }
     });
@@ -382,12 +375,12 @@ organizationRouter.patch("/:organizationId/schools/:schoolId/status", asyncRoute
     });
   });
   if (!updated) return res.status(404).json({ error: "School not found" });
-  await prisma.auditLog.create({
+  await withTenantContext(prisma, { organizationId, userId, schoolId }, tx => tx.auditLog.create({
     data: {
       actorUserId: userId, organizationId, schoolId,
       action: "organization.school.status_changed", resourceType: "School",
       resourceId: schoolId, outcome: "SUCCESS", metadata: { status, reason }
     }
-  });
+  }));
   return res.json({ data: updated });
 }));

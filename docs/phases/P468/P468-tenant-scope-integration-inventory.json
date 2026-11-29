@@ -16,7 +16,7 @@
     "tenant context remains non-platform-admin",
     "organization-only context clears school selector"
   ],
-  "runtimeStatus": "Vitest execution pending; dependency availability not established in this phase",
+  "runtimeStatus": "PASS: Vitest executed (6 tests) for mocked context-helper contract; live SQL acceptance is tracked in P586-P589",
   "outOfScopeUnverified": [
     "real PostgreSQL RLS policy behavior",
     "cross-tenant data access with live memberships",

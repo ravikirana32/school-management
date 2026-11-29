@@ -178,11 +178,11 @@ studentRouter.post("/:organizationId/:schoolId/students", asyncRoute(async (req,
     }
     return created;
   });
-  await prisma.auditLog.create({ data: {
+  await withTenantContext(prisma, s, tx => tx.auditLog.create({ data: {
     actorUserId:s.userId, organizationId:s.organizationId, schoolId:s.schoolId,
     action:"student.created", resourceType:"Student", resourceId:result.id, outcome:"SUCCESS",
     metadata:{ admissionNumber:result.admissionNumber }
-  }});
+  }}));
   return res.status(201).json({ data: result });
 }));
 

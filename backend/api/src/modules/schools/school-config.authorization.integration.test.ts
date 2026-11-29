@@ -55,4 +55,25 @@ describe("school-config protected route authorization integration foundation", (
     expect(mocks.membership).toHaveBeenCalledWith("user-alpha", "org-beta", "school-beta");
     expect(mocks.permission).toHaveBeenCalledWith("user-alpha", "org-beta", "school-beta", "school.settings.manage");
   });
+
+  it("denies the next route request after the permission grant is revoked", async () => {
+    expect((await request(app).get(url)).status).toBe(200);
+    mocks.permission.mockResolvedValue(false);
+
+    const revokedResponse = await request(app).get(url);
+    expect(revokedResponse.status).toBe(403);
+    expect(revokedResponse.body.error).toContain("school.settings.manage");
+    expect(mocks.tenant).toHaveBeenCalledTimes(1);
+  });
+
+  it("denies the next route request after school membership is revoked", async () => {
+    expect((await request(app).get(url)).status).toBe(200);
+    mocks.membership.mockResolvedValue(false);
+
+    const revokedResponse = await request(app).get(url);
+    expect(revokedResponse.status).toBe(403);
+    expect(revokedResponse.body.error).toBe("Active school membership required");
+    expect(mocks.permission).toHaveBeenCalledTimes(1);
+    expect(mocks.tenant).toHaveBeenCalledTimes(1);
+  });
 });

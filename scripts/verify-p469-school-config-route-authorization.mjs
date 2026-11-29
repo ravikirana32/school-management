@@ -4,7 +4,7 @@ const root = path.resolve(process.cwd(), process.cwd().endsWith('backend/api') ?
 const routePath = path.join(root,'backend/api/src/modules/schools/school-config.routes.ts');
 const testPath = path.join(root,'backend/api/src/modules/schools/school-config.authorization.integration.test.ts');
 const packagePath = path.join(root,'backend/api/package.json');
-const gapsPath = path.join(root,'MASTER-OPEN-GAPS-REGISTER.md');
+const gapsPath = path.join(root,'docs/MASTER-OPEN-GAPS-REGISTER.md');
 const route = fs.readFileSync(routePath,'utf8'); const test = fs.readFileSync(testPath,'utf8'); const pkg = JSON.parse(fs.readFileSync(packagePath,'utf8')); const gaps=fs.readFileSync(gapsPath,'utf8');
 const checks = [
  ['authorization integration test exists',fs.existsSync(testPath)],

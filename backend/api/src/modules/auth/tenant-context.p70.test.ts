@@ -42,6 +42,7 @@ function expectAllPrivilegedFlagsReset(calls: RawCall[], enabledFlag?: string) {
     expect(writes.length).toBeGreaterThan(0);
     expect(writes.at(-1)?.value).toBe(flag === enabledFlag ? 'true' : 'false');
   }
+  expect(settings.filter(setting => setting.sql.includes('app.organization_invitation_token_hash')).at(-1)?.value).toBe('');
   expect(settings.every(setting => setting.sql.includes('set_config') && setting.sql.includes(', true)'))).toBe(true);
 }
 

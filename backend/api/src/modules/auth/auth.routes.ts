@@ -72,6 +72,7 @@ authRouter.post("/refresh", refreshRateLimit, asyncRoute(async (req, res) => {
     if (session.tokenFamilyId) {
       await recordAuthAbuseEvent("refresh_reuse");
       await prisma.$transaction(async tx => {
+        await tx.$executeRaw`SELECT set_config('app.current_user_id', ${session.userId}, true)`;
         await tx.userSession.updateMany({
           where: { userId: session.userId, tokenFamilyId: session.tokenFamilyId, status: "ACTIVE" },
           data: { status: "REVOKED", revokedAt: now }
@@ -93,6 +94,7 @@ authRouter.post("/refresh", refreshRateLimit, asyncRoute(async (req, res) => {
   const nextToken = createOpaqueToken();
   const familyId = session.tokenFamilyId ?? session.id;
   const nextSession = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT set_config('app.current_user_id', ${session.userId}, true)`;
     const updated = await tx.userSession.updateMany({
       where: { id: session.id, status: "ACTIVE", refreshTokenHash: oldHash },
       data: { status: "REVOKED", revokedAt: now, tokenFamilyId: familyId, lastUsedAt: now }
@@ -118,6 +120,7 @@ authRouter.post("/refresh", refreshRateLimit, asyncRoute(async (req, res) => {
     // Fail closed: revoke the family so a parallel replay cannot keep the winner alive.
     await recordAuthAbuseEvent("refresh_concurrent_reuse");
     await prisma.$transaction(async tx => {
+      await tx.$executeRaw`SELECT set_config('app.current_user_id', ${session.userId}, true)`;
       await tx.userSession.updateMany({
         where: { userId: session.userId, tokenFamilyId: familyId, status: "ACTIVE" },
         data: { status: "REVOKED", revokedAt: new Date() }
@@ -163,11 +166,11 @@ authRouter.delete("/sessions/:sessionId", authenticate, asyncRoute(async (req, r
     where: { id: sessionId, userId: req.auth!.userId, status: "ACTIVE" },
     data: { status: "REVOKED", revokedAt: new Date() }
   });
-  if (result.count) await prisma.auditLog.create({ data: {
+  if (result.count) await withIdentityContext(prisma, req.auth!.userId, tx => tx.auditLog.create({ data: {
     actorUserId: req.auth!.userId, action: "auth.session.revoked", resourceType: "UserSession",
     resourceId: sessionId, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null,
     metadata: { initiatedFromSessionId: req.auth!.sessionId }
-  }});
+  }}));
   return res.status(204).send();
 }));
 
@@ -177,11 +180,11 @@ authRouter.post("/sessions/revoke-others", authenticate, asyncRoute(async (req, 
     where: { userId: req.auth!.userId, status: "ACTIVE", id: { not: req.auth!.sessionId } },
     data: { status: "REVOKED", revokedAt: now }
   });
-  await prisma.auditLog.create({ data: {
+  await withIdentityContext(prisma, req.auth!.userId, tx => tx.auditLog.create({ data: {
     actorUserId: req.auth!.userId, action: "auth.sessions.revoke_others", resourceType: "UserSession",
     resourceId: req.auth!.sessionId, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null,
     metadata: { revokedCount: result.count }
-  }});
+  }}));
   return res.json({ revokedCount: result.count });
 }));
 
@@ -246,7 +249,7 @@ authRouter.post("/mfa/totp/enroll", authenticate, mfaEnrollRateLimit, asyncRoute
   const pendingFactor = priorPending
     ? await prisma.mfaFactor.update({ where: { id: priorPending.id }, data: { secretCipher, createdAt: new Date() } })
     : await prisma.mfaFactor.create({ data: { userId: req.auth!.userId, factorType: "TOTP", secretCipher } });
-  await prisma.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.enrollment_started", resourceType: "MfaFactor", resourceId: pendingFactor.id, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null } });
+  await withIdentityContext(prisma, req.auth!.userId, tx => tx.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.enrollment_started", resourceType: "MfaFactor", resourceId: pendingFactor.id, outcome: "SUCCESS", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null } }));
   const user = await prisma.user.findUnique({ where: { id: req.auth!.userId }, select: { email: true } });
   const issuer = encodeURIComponent(process.env.MFA_TOTP_ISSUER || "School Management SaaS");
   const label = encodeURIComponent(`${issuer}:${user?.email || req.auth!.userId}`);
@@ -279,11 +282,12 @@ authRouter.post("/mfa/verify", authenticate, mfaChallengeRateLimit, asyncRoute(a
   }
   if (!valid) {
     await recordAuthAbuseEvent("mfa_failed");
-    await prisma.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.challenge_failed", resourceType: "MfaFactor", resourceId: factor.id, outcome: "DENIED", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null } });
+    await withIdentityContext(prisma, req.auth!.userId, tx => tx.auditLog.create({ data: { actorUserId: req.auth!.userId, action: "auth.mfa.challenge_failed", resourceType: "MfaFactor", resourceId: factor.id, outcome: "DENIED", ipAddress: req.ip ?? null, userAgent: req.get("user-agent") ?? null } }));
     return res.status(401).json({ error: "Invalid verification code" });
   }
   const now = new Date();
   const verificationCommitted = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT set_config('app.current_user_id', ${req.auth!.userId}, true)`;
     if (totpStep !== null) {
       const claimed = await tx.mfaFactor.updateMany({
         where: { id: factor.id, disabledAt: null, OR: [{ lastTotpStep: null }, { lastTotpStep: { lt: totpStep } }] },
@@ -321,6 +325,7 @@ authRouter.delete("/mfa/totp", authenticate, mfaChallengeRateLimit, asyncRoute(a
   if (step === null) return res.status(401).json({ error: "Valid authenticator code required" });
   const now = new Date();
   const disabled = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT set_config('app.current_user_id', ${req.auth!.userId}, true)`;
     const claimed = await tx.mfaFactor.updateMany({
       where: { id: factor.id, OR: [{ lastTotpStep: null }, { lastTotpStep: { lt: step } }] },
       data: { lastTotpStep: step, disabledAt: now }
@@ -368,6 +373,7 @@ authRouter.post("/password/reset", passwordResetRateLimit, asyncRoute(async (req
   const result = await prisma.$transaction(async tx => {
     const reset = await tx.passwordResetToken.findUnique({ where: { tokenHash } });
     if (!reset || reset.consumedAt || reset.expiresAt <= now) return false;
+    await tx.$executeRaw`SELECT set_config('app.current_user_id', ${reset.userId}, true)`;
     const claimed = await tx.passwordResetToken.updateMany({
       where: { id: reset.id, consumedAt: null, expiresAt: { gt: now } },
       data: { consumedAt: now }

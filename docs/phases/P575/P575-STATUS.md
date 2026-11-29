@@ -1,9 +1,9 @@
 # P575 Status — Tenant Isolation & Authorization (C2-11 Wave 4)
 
-**Status: SOURCE IMPLEMENTATION DELIVERED; RUNTIME SECURITY ACCEPTANCE BLOCKED.**
+**Status: PARTIAL RUNTIME ACCEPTANCE; tenant-table RLS coverage is complete, broader Phase 1 acceptance remains open.**
 
 ## Delivered
-- Hardened all tenant/identity/platform/worker context helpers to reset all eight transaction-local selectors before applying one intended context.
+- Hardened all tenant/identity/platform/worker context helpers to reset all nine transaction-local selectors before applying one intended context.
 - Added empty user identity validation.
 - Expanded unit test contract for unrelated privilege flag resets.
 - Added `scripts/verify-p575-tenant-isolation-static.mjs` and `verify:p575:tenant-static` package script.
@@ -15,12 +15,11 @@
 - P70 tenant/RLS contract static verifier: 10/10 PASS.
 - Executable mocked context-helper checks: 9/9 PASS.
 - Source syntax: 315 files, 0 parse errors.
-- Inventory: 251 Prisma models; 235 tenant-scoped; 158 migration directories/SQL files.
-- Direct static RLS evidence: 75 explicit ENABLE, 75 explicit FORCE, 80 explicit policy statements. Dynamic loops are not counted and deployed coverage is unknown until PostgreSQL catalog acceptance.
+- Inventory: 251 Prisma models; 235 tenant-scoped; 166 migration directories/SQL files.
+- Direct static RLS evidence: 76 explicit ENABLE, 76 explicit FORCE, 82 explicit policy statements. Dynamic loops are not counted; the restricted-role catalog tests verify the deployed coverage.
 
-## Blockers
-- No authentic pnpm lockfile/frozen install, Prisma CLI/client, workspace dependencies or registry access.
-- No PostgreSQL runtime/restricted role; catalog and cross-tenant negative tests NOT RUN.
-- Semantic builds/typechecks, API integration, pool reuse, worker/resource boundary and browser/mobile E2E NOT RUN.
+## Current follow-up
+- The initial catalog findings of 114 uncovered tenant tables and four mismatched policies are resolved by P586–P588. Restricted-role acceptance passes with forced RLS on all 238 tenant tables.
+- Remaining: full cross-tenant API fixtures, connection-pool reuse, worker/resource boundaries, membership/role revocation runtime checks and browser/mobile authorization acceptance.
 
 P575 is not production/security accepted. Eight new P575 gaps remain OPEN. Master register: 697 unchecked entries after adding P575-G001–G008 to the 689 carried from P574.

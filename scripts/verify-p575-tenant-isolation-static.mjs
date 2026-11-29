@@ -37,7 +37,7 @@ const tableRlsEvidence = tenantModels.map(model => {
 });
 
 const requiredContextSettings = [
-  'app.current_organization_id', 'app.current_school_id', 'app.current_user_id',
+  'app.current_organization_id', 'app.current_school_id', 'app.current_user_id', 'app.organization_invitation_token_hash',
   'app.is_platform_admin', 'app.parent_delivery_worker', 'app.document_scan_worker',
   'app.notification_worker', 'app.report_card_verification',
 ];

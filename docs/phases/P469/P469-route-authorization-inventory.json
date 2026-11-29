@@ -10,9 +10,11 @@
     "active membership denied returns 403 and skips permission and tenant query",
     "membership allowed but school permission denied returns 403 and skips tenant query",
     "authorized request calls tenant context with organization, school, and user scope",
-    "path organization/school identifiers are forwarded to membership and permission checks"
+    "path organization/school identifiers are forwarded to membership and permission checks",
+    "permission revocation denies the next request before tenant data access",
+    "membership revocation denies the next request before permission and tenant data access"
   ],
-  "runtimeTestStatus": "NOT_RUN; dependency/runtime availability pending",
+  "runtimeTestStatus": "PASS: 6 mocked HTTP route tests executed through Vitest; student list route also has 3 mocked HTTP authorization tests",
   "liveDatabaseValidation": false,
   "productionEnforcementProven": false
 }

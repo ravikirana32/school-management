@@ -3,11 +3,15 @@
   "cycle": "C2-04",
   "feature": "F06",
   "focus": "Authorization role-matrix coverage expansion",
-  "fixtureRoles": ["platformAdmin", "schoolAdmin", "principal", "departmentHead", "teacher", "frontOffice", "finance", "parent", "libraryStaff", "transportStaff", "hostelStaff", "canteenStaff"],
-  "authoredTestCases": 24,
+  "fixtureRoles": ["platformAdmin", "SCHOOL_ADMIN", "SCHOOL_HR", "SCHOOL_PRINCIPAL", "SCHOOL_DEPARTMENT_HEAD", "SCHOOL_TEACHER", "SCHOOL_FRONT_OFFICE", "SCHOOL_LIBRARY_STAFF", "SCHOOL_TRANSPORT_STAFF", "SCHOOL_HOSTEL_STAFF", "SCHOOL_CANTEEN_STAFF", "SCHOOL_FINANCE", "PARENT", "TEACHER", "ACCOUNTANT"],
+  "authoredTestCases": 18,
+  "matrixRows": 15,
+  "actionColumns": 80,
+  "matrixDecisions": 1200,
   "staticVerifierAssertions": 19,
-  "runtimeVitestExecuted": false,
+  "runtimeVitestExecuted": true,
   "productionRoutesExercised": false,
   "liveDatabaseMembershipExercised": false,
-  "tenantIsolationVerified": false
+  "tenantIsolationVerified": false,
+  "relatedPhase1LiveAcceptance": "P586-P590 restricted-role and HTTP acceptance passed 2026-11-29"
 }

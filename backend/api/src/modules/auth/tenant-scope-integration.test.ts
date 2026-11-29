@@ -3,7 +3,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { withIdentityContext, withTenantContext } from "./tenant-context.js";
 
 type ConfigCall = { sql: string; values: unknown[] };
-const resetValues = [[], [], [], [], [], [], [], []];
+const resetValues = [[], [], [], [], [], [], [], [], []];
 
 function scopedHarness() {
   const configCalls: ConfigCall[] = [];
@@ -30,7 +30,7 @@ describe("P468 tenant and school scope integration contract", () => {
     const { prisma, tx, configCalls } = scopedHarness();
     const result = await withTenantContext(prisma, { organizationId: "org-alpha", schoolId: "school-alpha", userId: "teacher-alpha" }, async scopedTx => {
       expect(scopedTx).toBe(tx);
-      expect(configCalls).toHaveLength(11);
+      expect(configCalls).toHaveLength(12);
       return "scoped-work";
     });
     expect(result).toBe("scoped-work");
@@ -57,7 +57,7 @@ describe("P468 tenant and school scope integration contract", () => {
   it("does not elevate tenant requests to platform-admin context", async () => {
     const { prisma, configCalls } = scopedHarness();
     await withTenantContext(prisma, { organizationId: "org-gamma", schoolId: "school-gamma" }, async () => undefined);
-    expect(configCalls[3]!.sql).toContain("'app.is_platform_admin', 'false'");
+    expect(configCalls[4]!.sql).toContain("'app.is_platform_admin', 'false'");
   });
 
   it("uses empty school context when organization-scoped work omits school", async () => {

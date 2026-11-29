@@ -65,6 +65,14 @@ describe("P470 authentication/authorization error contract integration foundatio
     expect(response.status).toBe(401);
     expect(response.body).toEqual({ error: "Authentication required" });
   });
+  it("rejects the next authenticated request after its session is revoked", async () => {
+    mocks.sessionFind.mockResolvedValueOnce({ id: "session-1", mfaVerifiedAt: new Date() }).mockResolvedValueOnce(null);
+    const firstResponse = await request(app()).get("/protected").set("Authorization", "Bearer token");
+    const revokedResponse = await request(app()).get("/protected").set("Authorization", "Bearer token");
+    expect(firstResponse.status).toBe(200);
+    expect(revokedResponse.status).toBe(401);
+    expect(revokedResponse.body).toEqual({ error: "Authentication required" });
+  });
   it("returns 401 for inactive account without disclosing account state", async () => {
     mocks.userFind.mockResolvedValueOnce({ isPlatformAdmin: false, isActive: false });
     const response = await request(app()).get("/protected").set("Authorization", "Bearer token");

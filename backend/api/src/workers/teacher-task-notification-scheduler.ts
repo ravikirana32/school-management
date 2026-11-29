@@ -1,6 +1,6 @@
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../config/logger.js";
-import { withNotificationWorkerContext } from "../modules/auth/tenant-context.js";
+import { withPlatformContext, withTenantContext } from "../modules/auth/tenant-context.js";
 import { createWorkerShutdown } from "./graceful-shutdown.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
@@ -22,7 +22,14 @@ function localDayKey(date: Date, timezone: string): string {
 
 
 async function scanAndCreate(): Promise<{ schools: number; scanned: number; created: number }> {
-  const schools = await withNotificationWorkerContext(prisma, async tx => { const activeOrganizations = await tx.organization.findMany({ where: { isActive: true }, select: { id: true } }); const orgIds = activeOrganizations.map(org => org.id); return tx.school.findMany({ where: { isActive: true, organizationId: { in: orgIds } }, select: { id: true, organizationId: true, timezone: true }, orderBy: { id: "asc" } }); });
+  const schools = await withPlatformContext(prisma, async tx => {
+    const organizations = await tx.organization.findMany({ where: { isActive: true }, select: { id: true } });
+    return tx.school.findMany({
+      where: { isActive: true, organizationId: { in: organizations.map(row => row.id) } },
+      select: { id: true, organizationId: true, timezone: true },
+      orderBy: { id: "asc" }
+    });
+  });
   const now = new Date();
   const dueSoon = new Date(now.getTime() + DUE_SOON_HOURS * 60 * 60 * 1000);
   let scanned = 0;
@@ -30,13 +37,13 @@ async function scanAndCreate(): Promise<{ schools: number; scanned: number; crea
   for (const school of schools) {
     let offset = 0;
     const dayKey = localDayKey(now, school.timezone || "Asia/Kolkata");
-    const policy = await withNotificationWorkerContext(prisma, tx => tx.teacherTaskReminderPolicy.findUnique({ where: { organizationId_schoolId: { organizationId: school.organizationId, schoolId: school.id } } }));
+    const policy = await withTenantContext(prisma, { organizationId: school.organizationId, schoolId: school.id }, tx => tx.teacherTaskReminderPolicy.findUnique({ where: { organizationId_schoolId: { organizationId: school.organizationId, schoolId: school.id } } }));
     const dueSoonEnabled = policy?.dueSoonEnabled ?? true;
     const overdueEnabled = policy?.overdueEnabled ?? true;
     const overdueFrequencyHours = policy?.overdueFrequencyHours ?? 24;
     const overdueSlotKey = `${dayKey}:${Math.floor(now.getTime() / (overdueFrequencyHours * 60 * 60 * 1000))}`;
     while (true) {
-      const tasks = await withNotificationWorkerContext(prisma, tx => tx.curriculumLessonReflectionTask.findMany({
+      const tasks = await withTenantContext(prisma, { organizationId: school.organizationId, schoolId: school.id }, tx => tx.curriculumLessonReflectionTask.findMany({
         where: { organizationId: school.organizationId, schoolId: school.id, status: { not: "COMPLETED" }, dueAt: { not: null, lte: dueSoon } },
         select: { id: true, title: true, dueAt: true, assignedToStaffMemberId: true }, orderBy: [{ dueAt: "asc" }, { id: "asc" }], take: PAGE_SIZE, skip: offset,
       }));
@@ -47,16 +54,16 @@ async function scanAndCreate(): Promise<{ schools: number; scanned: number; crea
       const overdue = task.dueAt < now;
       const type = overdue ? "OVERDUE" : "DUE_SOON";
       if ((overdue && !overdueEnabled) || (!overdue && !dueSoonEnabled)) continue;
-      const staffUser = await withNotificationWorkerContext(prisma, tx => tx.staffMember.findFirst({ where: { id: task.assignedToStaffMemberId, organizationId: school.organizationId, schoolId: school.id, status: "ACTIVE" }, select: { userId: true } }));
+      const staffUser = await withTenantContext(prisma, { organizationId: school.organizationId, schoolId: school.id }, tx => tx.staffMember.findFirst({ where: { id: task.assignedToStaffMemberId, organizationId: school.organizationId, schoolId: school.id, status: "ACTIVE" }, select: { userId: true } }));
       if (!staffUser?.userId) continue;
       const category = overdue ? OVERDUE_CATEGORY : DUE_SOON_CATEGORY;
-      const preference = await withNotificationWorkerContext(prisma, tx => tx.notificationPreference.findUnique({ where: { organizationId_schoolId_userId_category_channel: { organizationId: school.organizationId, schoolId: school.id, userId: staffUser.userId!, category, channel: "IN_APP" } }, select: { enabled: true } }));
+      const preference = await withTenantContext(prisma, { organizationId: school.organizationId, schoolId: school.id }, tx => tx.notificationPreference.findUnique({ where: { organizationId_schoolId_userId_category_channel: { organizationId: school.organizationId, schoolId: school.id, userId: staffUser.userId!, category, channel: "IN_APP" } }, select: { enabled: true } }));
       if (preference?.enabled === false) continue;
       const dedupeWindow = overdue ? overdueSlotKey : dayKey;
       const dedupeKey = `${school.organizationId}:${school.id}:${task.id}:${type}:${dedupeWindow}`;
       const title = overdue ? "Follow-up task overdue" : "Follow-up task due soon";
       const body = overdue ? `${task.title} is overdue. Please review and update it.` : `${task.title} is due within the next 24 hours.`;
-      const result = await withNotificationWorkerContext(prisma, tx => tx.curriculumLessonReflectionTaskNotification.createMany({
+      const result = await withTenantContext(prisma, { organizationId: school.organizationId, schoolId: school.id }, tx => tx.curriculumLessonReflectionTaskNotification.createMany({
         data: [{ organizationId: school.organizationId, schoolId: school.id, recipientStaffMemberId: task.assignedToStaffMemberId, taskId: task.id, notificationType: type, title, body, dedupeKey }], skipDuplicates: true,
       }));
       created += result.count;

@@ -19,6 +19,7 @@ async function resetDatabaseContext(tx: Prisma.TransactionClient): Promise<void>
   await tx.$executeRaw`SELECT set_config('app.current_organization_id', '', true)`;
   await tx.$executeRaw`SELECT set_config('app.current_school_id', '', true)`;
   await tx.$executeRaw`SELECT set_config('app.current_user_id', '', true)`;
+  await tx.$executeRaw`SELECT set_config('app.organization_invitation_token_hash', '', true)`;
   await tx.$executeRaw`SELECT set_config('app.is_platform_admin', 'false', true)`;
   await tx.$executeRaw`SELECT set_config('app.parent_delivery_worker', 'false', true)`;
   await tx.$executeRaw`SELECT set_config('app.document_scan_worker', 'false', true)`;
