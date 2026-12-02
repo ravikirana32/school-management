@@ -108,6 +108,9 @@ app.use("/api/v1/auth", authRouter);
 app.use("/api/v1", notificationSuppressionRouter);
 app.use("/api/v1", documentScanRouter);
 app.use("/api/v1", parentRouter);
+// Parent Mobile uses the `/parents/:organizationId/:schoolId/portal/...` API
+// namespace; keep it mapped to the same tenant-scoped parent handlers.
+app.use("/api/v1/parents", parentRouter);
 app.use("/api/v1", reportCardRouter);
 app.use("/api/v1", documentRouter);
 app.use("/api/v1", governanceRouter);

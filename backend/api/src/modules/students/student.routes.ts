@@ -51,7 +51,7 @@ const isDateOnly = (value: string) => {
 const date = (v?: string) => v ? new Date(`${v}T00:00:00.000Z`) : undefined;
 
 // P284: linked student-account discovery. Link administration remains school scoped.
-studentRouter.get('/students/me/schools',asyncRoute(async(req,res)=>{const userId=req.auth!.userId;const links=await withPlatformContext(prisma,tx=>tx.studentAccountLink.findMany({where:{userId,isActive:true,student:{status:'ACTIVE'}},include:{student:true},orderBy:{createdAt:'asc'}}));const schools=[];for(const link of links){const row=await withTenantContext(prisma,{organizationId:link.organizationId,schoolId:link.schoolId,userId},async tx=>{const [school,organization]=await Promise.all([tx.school.findFirst({where:{id:link.schoolId,organizationId:link.organizationId,isActive:true},select:{id:true,name:true,code:true,timezone:true}}),tx.organization.findFirst({where:{id:link.organizationId,isActive:true},select:{id:true,name:true,slug:true}})]);if(!school||!organization)return null;return {organization,school,student:{id:link.studentId,admissionNumber:link.student.admissionNumber,firstName:link.student.firstName,lastName:link.student.lastName,preferredName:link.student.preferredName}};});if(row)schools.push(row);}return res.json({data:schools});}));
+studentRouter.get('/students/me/schools',asyncRoute(async(req,res)=>{const userId=req.auth!.userId;const links=await withPlatformContext(prisma,tx=>tx.studentAccountLink.findMany({where:{userId,isActive:true},orderBy:{createdAt:'asc'}}));const schools=[];for(const link of links){const row=await withTenantContext(prisma,{organizationId:link.organizationId,schoolId:link.schoolId,userId},async tx=>{const [school,organization,student]=await Promise.all([tx.school.findFirst({where:{id:link.schoolId,organizationId:link.organizationId,isActive:true},select:{id:true,name:true,code:true,timezone:true}}),tx.organization.findFirst({where:{id:link.organizationId,isActive:true},select:{id:true,name:true,slug:true}}),tx.student.findFirst({where:{id:link.studentId,organizationId:link.organizationId,schoolId:link.schoolId,status:'ACTIVE'},select:{id:true,admissionNumber:true,firstName:true,lastName:true,preferredName:true}})]);if(!school||!organization||!student)return null;return {organization,school,student};});if(row)schools.push(row);}return res.json({data:schools});}));
 studentRouter.post('/:organizationId/:schoolId/students/:studentId/link-account',asyncRoute(async(req,res)=>{const s=await scope(req,res,'students.update');if(!s)return;const parsed=z.object({userId:z.string().min(1).optional(),email:z.string().trim().email().optional()}).refine(d=>Boolean(d.userId||d.email)).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:'Verified user ID or email is required'});const targetUserId=parsed.data.userId;const identity=targetUserId?await withIdentityContext(prisma,targetUserId,tx=>tx.user.findFirst({where:{id:targetUserId,isActive:true,emailVerifiedAt:{not:null}},select:{id:true,email:true}})):await withPlatformContext(prisma,tx=>tx.user.findFirst({where:{email:parsed.data.email!.trim().toLowerCase(),isActive:true,emailVerifiedAt:{not:null}},select:{id:true,email:true}}));if(!identity)return res.status(404).json({error:'Active user with verified email not found'});const result=await withTenantContext(prisma,s,async tx=>{const student=await tx.student.findFirst({where:{id:req.params.studentId,organizationId:s.organizationId,schoolId:s.schoolId,status:'ACTIVE'},select:{id:true,email:true}});if(!student)return {kind:'STUDENT_NOT_FOUND' as const};if(!student.email||student.email.trim().toLowerCase()!==identity.email.trim().toLowerCase())return {kind:'EMAIL_MISMATCH' as const};const existing=await tx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,studentId:student.id}});if(existing&&existing.isActive&&existing.userId!==identity.id)return {kind:'LINK_CONFLICT' as const};const otherLink=await tx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,userId:identity.id,isActive:true,studentId:{not:student.id}}});if(otherLink)return {kind:'USER_LINK_CONFLICT' as const};const linked=existing?await tx.studentAccountLink.update({where:{id:existing.id},data:{userId:identity.id,isActive:true,linkedBy:s.userId}}):await tx.studentAccountLink.create({data:{organizationId:s.organizationId,schoolId:s.schoolId,studentId:student.id,userId:identity.id,linkedBy:s.userId}});await tx.auditLog.create({data:{actorUserId:s.userId,organizationId:s.organizationId,schoolId:s.schoolId,action:'student.account.linked',resourceType:'StudentAccountLink',resourceId:linked.id,outcome:'SUCCESS',metadata:{studentId:student.id,targetUserId:identity.id}}});return {kind:'LINKED' as const,link:linked};});if(result.kind==='STUDENT_NOT_FOUND')return res.status(404).json({error:'Active student not found'});if(result.kind==='EMAIL_MISMATCH')return res.status(409).json({error:'Student email must match the target account verified email'});if(result.kind==='LINK_CONFLICT')return res.status(409).json({error:'Student is already linked to a different account'});if(result.kind==='USER_LINK_CONFLICT')return res.status(409).json({error:'User is already linked to another student in this school'});return res.status(201).json({data:result.link});}));
 studentRouter.delete('/:organizationId/:schoolId/students/:studentId/link-account',asyncRoute(async(req,res)=>{const s=await scope(req,res,'students.update');if(!s)return;const result=await withTenantContext(prisma,s,async tx=>{const link=await tx.studentAccountLink.findFirst({where:{organizationId:s.organizationId,schoolId:s.schoolId,studentId:req.params.studentId,isActive:true}});if(!link)return null;const updated=await tx.studentAccountLink.update({where:{id:link.id},data:{isActive:false}});await tx.auditLog.create({data:{actorUserId:s.userId,organizationId:s.organizationId,schoolId:s.schoolId,action:'student.account.unlinked',resourceType:'StudentAccountLink',resourceId:link.id,outcome:'SUCCESS',metadata:{studentId:link.studentId,targetUserId:link.userId}}});return updated;});if(!result)return res.status(404).json({error:'Student account link not found'});return res.json({data:{id:result.id,isActive:false}});}));
 studentRouter.get('/students/me/:organizationId/:schoolId/profile',asyncRoute(async(req,res)=>{const userId=req.auth!.userId,organizationId=String(req.params.organizationId),schoolId=String(req.params.schoolId);const link=await withPlatformContext(prisma,tx=>tx.studentAccountLink.findFirst({where:{organizationId,schoolId,userId,isActive:true},select:{studentId:true}}));if(!link)return res.status(403).json({error:'Active student account link required'});const profile=await withTenantContext(prisma,{organizationId,schoolId,userId},async tx=>{const school=await tx.school.findFirst({where:{id:schoolId,organizationId,isActive:true},select:{id:true}});if(!school)return null;return tx.student.findFirst({where:{id:link.studentId,organizationId,schoolId,status:'ACTIVE'},select:{id:true,admissionNumber:true,firstName:true,middleName:true,lastName:true,preferredName:true,status:true,enrollments:{where:{status:'ENROLLED'},select:{academicYearId:true,gradeLevelId:true,sectionName:true,rollNumber:true}}}});});if(!profile)return res.status(404).json({error:'Student profile not found'});return res.json({data:profile});}));
@@ -450,10 +450,29 @@ studentRouter.post("/:organizationId/:schoolId/students/:studentId/status", asyn
       where: { id: student.id, organizationId: s.organizationId, schoolId: s.schoolId, status: fromStatus },
       data: { status: toStatus, ...(isStudentExitStatus(toStatus) ? { leavingDate: effectiveAt } : toStatus === "ACTIVE" ? { leavingDate: null } : {}) }
     });
-    if (changed.count !== 1) return { kind: "CONCURRENT_CHANGE" as const };
+    if (changed.count !== 1) throw Object.assign(new Error("Student status changed concurrently"), { code: "P_STUDENT_LIFECYCLE_CONFLICT" });
+    if (isStudentExitStatus(toStatus)) {
+      const terminalEnrollmentStatus = toStatus === "TRANSFERRED" ? "TRANSFERRED" : toStatus === "WITHDRAWN" ? "WITHDRAWN" : "COMPLETED";
+      const openEnrollments = await tx.studentEnrollment.findMany({ where: {
+        studentId: student.id, organizationId: s.organizationId, schoolId: s.schoolId, status: { in: ["ENROLLED", "PROMOTED"] }
+      }, select: { id: true, academicYearId: true, gradeLevelId: true, sectionName: true, status: true } });
+      for (const enrollment of openEnrollments) {
+        const closed = await tx.studentEnrollment.updateMany({ where: {
+          id: enrollment.id, organizationId: s.organizationId, schoolId: s.schoolId, status: enrollment.status
+        }, data: { status: terminalEnrollmentStatus, endedOn: effectiveAt } });
+        if (closed.count !== 1) throw Object.assign(new Error("Enrollment changed concurrently"), { code: "P_STUDENT_LIFECYCLE_CONFLICT" });
+        if (enrollment.status === "ENROLLED" && enrollment.sectionName) await tx.gradeSectionCapacity.updateMany({ where: {
+          organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: enrollment.academicYearId,
+          gradeLevelId: enrollment.gradeLevelId, sectionName: enrollment.sectionName, enrolledSeats: { gt: 0 }
+        }, data: { enrolledSeats: { decrement: 1 } } });
+      }
+    }
     const history = await tx.studentStatusHistory.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, studentId: student.id, fromStatus, toStatus, reason: parsed.data.reason, effectiveAt, actorUserId: s.userId } });
     await tx.auditLog.create({ data: { actorUserId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, action: "student.status.changed", resourceType: "Student", resourceId: student.id, outcome: "SUCCESS", metadata: { fromStatus, toStatus, effectiveAt: parsed.data.effectiveAt } } });
     return { kind: "UPDATED" as const, history };
+  }).catch((error: unknown) => {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P_STUDENT_LIFECYCLE_CONFLICT") return { kind: "CONCURRENT_CHANGE" as const };
+    throw error;
   });
   if (result.kind === "NOT_FOUND") return res.status(404).json({ error: "Student not found" });
   if (result.kind === "INVALID_TRANSITION") return res.status(409).json({ error: `Student status transition ${result.fromStatus} -> ${parsed.data.toStatus} is not allowed` });
@@ -536,6 +555,56 @@ studentRouter.post("/:organizationId/:schoolId/students/:studentId/enrollments",
   return res.status(201).json({ data: data.enrollment });
 }));
 
+// Promote/roll over a student atomically: the source enrollment is closed, the new
+// year seat is claimed, and exactly one target enrollment is created.
+studentRouter.post("/:organizationId/:schoolId/students/:studentId/enrollments/:enrollmentId/promote", asyncRoute(async (req, res) => {
+  const s = await scope(req, res, "students.update"); if (!s) return;
+  const parsed = z.object({ academicYearId: z.string().min(1), gradeLevelId: z.string().min(1), sectionName: z.string().trim().min(1).max(40), rollNumber: z.string().trim().min(1).max(40).optional(), enrolledOn: z.string().refine(isDateOnly, "Enrollment date must be a real YYYY-MM-DD date"), reason: z.string().trim().min(3).max(1000).optional() }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid promotion", details: parsed.error.flatten() });
+  const result = await withTenantContext(prisma, s, async tx => {
+    const student = await tx.student.findFirst({ where: { id: req.params.studentId, organizationId: s.organizationId, schoolId: s.schoolId } });
+    const source = await tx.studentEnrollment.findFirst({ where: { id: req.params.enrollmentId, studentId: req.params.studentId, organizationId: s.organizationId, schoolId: s.schoolId } });
+    const year = await tx.academicYear.findFirst({ where: { id: parsed.data.academicYearId, organizationId: s.organizationId, schoolId: s.schoolId } });
+    const grade = await tx.gradeLevel.findFirst({ where: { id: parsed.data.gradeLevelId, organizationId: s.organizationId, schoolId: s.schoolId, isActive: true } });
+    if (!student || !source || !year || !grade) return { kind: "NOT_FOUND" as const };
+    if (source.academicYearId === year.id) return { kind: "SAME_YEAR" as const };
+    const existing = await tx.studentEnrollment.findFirst({ where: { studentId: student.id, organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: year.id } });
+    if (existing) {
+      if (source.status === "PROMOTED" && existing.status === "ENROLLED" && existing.gradeLevelId === grade.id && existing.sectionName === parsed.data.sectionName) return { kind: "ALREADY_DONE" as const, enrollment: existing };
+      return { kind: "TARGET_EXISTS" as const };
+    }
+    if (source.status !== "ENROLLED" || student.status !== "ACTIVE") return { kind: "SOURCE_NOT_ACTIVE" as const };
+    if (parsed.data.rollNumber) {
+      const duplicateRoll = await tx.studentEnrollment.findFirst({ where: { organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: year.id, gradeLevelId: grade.id, rollNumber: parsed.data.rollNumber }, select: { id: true } });
+      if (duplicateRoll) return { kind: "ROLL_NUMBER_TAKEN" as const };
+    }
+    const capacity = await tx.gradeSectionCapacity.findFirst({ where: { organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: year.id, gradeLevelId: grade.id, sectionName: parsed.data.sectionName }, select: { id: true, capacity: true, enrolledSeats: true, reservedSeats: true } });
+    if (capacity) {
+      const claimed = await tx.gradeSectionCapacity.updateMany({ where: { id: capacity.id, organizationId: s.organizationId, schoolId: s.schoolId, enrolledSeats: capacity.enrolledSeats, reservedSeats: capacity.reservedSeats, capacity: { gte: capacity.enrolledSeats + capacity.reservedSeats + 1 } }, data: { enrolledSeats: { increment: 1 } } });
+      if (!claimed.count) return { kind: "AT_CAPACITY" as const };
+    }
+    const endedOn = date(parsed.data.enrolledOn)!;
+    const closed = await tx.studentEnrollment.updateMany({ where: { id: source.id, organizationId: s.organizationId, schoolId: s.schoolId, status: "ENROLLED" }, data: { status: "PROMOTED", endedOn } });
+    if (closed.count !== 1) throw Object.assign(new Error("Source enrollment changed concurrently"), { code: "P_PROMOTION_CONFLICT" });
+    if (source.sectionName) await tx.gradeSectionCapacity.updateMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: source.academicYearId, gradeLevelId: source.gradeLevelId, sectionName: source.sectionName, enrolledSeats: { gt: 0 } }, data: { enrolledSeats: { decrement: 1 } } });
+    const enrollment = await tx.studentEnrollment.create({ data: { organizationId: s.organizationId, schoolId: s.schoolId, studentId: student.id, academicYearId: year.id, gradeLevelId: grade.id, sectionName: parsed.data.sectionName, ...(parsed.data.rollNumber ? { rollNumber: parsed.data.rollNumber } : {}), enrolledOn: endedOn, status: "ENROLLED", createdBy: s.userId } });
+    await tx.auditLog.create({ data: { actorUserId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, action: "student.enrollment.promoted", resourceType: "StudentEnrollment", resourceId: enrollment.id, outcome: "SUCCESS", metadata: { studentId: student.id, sourceEnrollmentId: source.id, sourceAcademicYearId: source.academicYearId, targetAcademicYearId: year.id, fromGradeLevelId: source.gradeLevelId, toGradeLevelId: grade.id, sectionName: parsed.data.sectionName, reason: parsed.data.reason ?? null } } });
+    return { kind: "PROMOTED" as const, enrollment };
+  }).catch((error: unknown) => {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") return { kind: "TARGET_EXISTS" as const };
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P_PROMOTION_CONFLICT") return { kind: "CONCURRENT_CHANGE" as const };
+    throw error;
+  });
+  if (result.kind === "NOT_FOUND") return res.status(404).json({ error: "Student, source enrollment, academic year or active grade not found" });
+  if (result.kind === "SAME_YEAR") return res.status(400).json({ error: "Promotion target must be a different academic year" });
+  if (result.kind === "TARGET_EXISTS") return res.status(409).json({ error: "A conflicting enrollment already exists for the target academic year" });
+  if (result.kind === "SOURCE_NOT_ACTIVE") return res.status(409).json({ error: "Promotion requires an active student with an enrolled source enrollment" });
+  if (result.kind === "ROLL_NUMBER_TAKEN") return res.status(409).json({ error: "Roll number is already assigned in the target grade and year" });
+  if (result.kind === "AT_CAPACITY") return res.status(409).json({ error: "Target section is at capacity or its seat count changed; choose another section or retry" });
+  if (result.kind === "CONCURRENT_CHANGE") return res.status(409).json({ error: "Source enrollment changed concurrently; reload and retry" });
+  return res.status(result.kind === "ALREADY_DONE" ? 200 : 201).json({ data: result.enrollment });
+}));
+
 studentRouter.post("/:organizationId/:schoolId/students/:studentId/pickup-contacts", asyncRoute(async (req, res) => {
   const s = await scope(req, res, "students.update"); if (!s) return;
   const parsed = pickupContactSchema.safeParse(req.body);
@@ -594,7 +663,7 @@ studentRouter.patch("/:organizationId/:schoolId/students/:studentId/enrollments/
       id:current.id, organizationId:s.organizationId, schoolId:s.schoolId, status:current.status
     }, data:{ status:parsed.data.status, endedOn } });
     if (changed.count !== 1) return { kind:"CONCURRENT_CHANGE" as const };
-    if (isEnrollmentExitStatus(parsed.data.status) && (current.status === "ENROLLED" || current.status === "PROMOTED") && current.sectionName) {
+    if (isEnrollmentExitStatus(parsed.data.status) && current.status === "ENROLLED" && current.sectionName) {
       await tx.gradeSectionCapacity.updateMany({ where:{
         organizationId:s.organizationId, schoolId:s.schoolId, academicYearId:current.academicYearId,
         gradeLevelId:current.gradeLevelId, sectionName:current.sectionName, enrolledSeats:{ gt:0 }
@@ -611,6 +680,49 @@ studentRouter.patch("/:organizationId/:schoolId/students/:studentId/enrollments/
   if (data.kind === "INVALID_TRANSITION") return res.status(409).json({ error:`Enrollment status transition ${data.from} -> ${data.to} is not allowed` });
   if (data.kind === "CONCURRENT_CHANGE") return res.status(409).json({ error:"Enrollment changed concurrently; reload and retry" });
   return res.json({ data:{ status:data.status, endedOn:data.endedOn } });
+}));
+
+studentRouter.patch("/:organizationId/:schoolId/students/:studentId/enrollments/:enrollmentId/assignment", asyncRoute(async (req, res) => {
+  const s = await scope(req, res, "students.update"); if (!s) return;
+  const parsed = z.object({ gradeLevelId: z.string().min(1), sectionName: z.string().trim().min(1).max(40).nullable(), rollNumber: z.string().trim().min(1).max(40).nullable().optional() }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid enrollment assignment", details: parsed.error.flatten() });
+  const result = await withTenantContext(prisma, s, async tx => {
+    const current = await tx.studentEnrollment.findFirst({ where: { id: req.params.enrollmentId, studentId: req.params.studentId, organizationId: s.organizationId, schoolId: s.schoolId } });
+    const grade = await tx.gradeLevel.findFirst({ where: { id: parsed.data.gradeLevelId, organizationId: s.organizationId, schoolId: s.schoolId, isActive: true }, select: { id: true } });
+    if (!current || !grade) return { kind: "NOT_FOUND" as const };
+    if (current.status !== "ENROLLED") return { kind: "NOT_ACTIVE" as const };
+    const sectionName = parsed.data.sectionName;
+    const rollNumber = parsed.data.rollNumber === undefined ? current.rollNumber : parsed.data.rollNumber;
+    if (current.gradeLevelId === grade.id && current.sectionName === sectionName && current.rollNumber === rollNumber) return { kind: "UNCHANGED" as const, enrollment: current };
+    if (rollNumber) {
+      const duplicate = await tx.studentEnrollment.findFirst({ where: { id: { not: current.id }, organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: current.academicYearId, gradeLevelId: grade.id, rollNumber }, select: { id: true } });
+      if (duplicate) return { kind: "ROLL_NUMBER_TAKEN" as const };
+    }
+    const movesSection = current.gradeLevelId !== grade.id || current.sectionName !== sectionName;
+    if (movesSection && sectionName) {
+      const capacity = await tx.gradeSectionCapacity.findFirst({ where: { organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: current.academicYearId, gradeLevelId: grade.id, sectionName }, select: { id: true, capacity: true, enrolledSeats: true, reservedSeats: true } });
+      if (capacity) {
+        const claimed = await tx.gradeSectionCapacity.updateMany({ where: { id: capacity.id, organizationId: s.organizationId, schoolId: s.schoolId, enrolledSeats: capacity.enrolledSeats, reservedSeats: capacity.reservedSeats, capacity: { gte: capacity.enrolledSeats + capacity.reservedSeats + 1 } }, data: { enrolledSeats: { increment: 1 } } });
+        if (!claimed.count) return { kind: "AT_CAPACITY" as const };
+      }
+    }
+    const updated = await tx.studentEnrollment.updateMany({ where: { id: current.id, organizationId: s.organizationId, schoolId: s.schoolId, status: "ENROLLED", gradeLevelId: current.gradeLevelId, sectionName: current.sectionName, rollNumber: current.rollNumber }, data: { gradeLevelId: grade.id, sectionName, rollNumber } });
+    if (updated.count !== 1) throw Object.assign(new Error("Enrollment changed concurrently"), { code: "P_ENROLLMENT_ASSIGNMENT_CONFLICT" });
+    if (movesSection && current.sectionName) await tx.gradeSectionCapacity.updateMany({ where: { organizationId: s.organizationId, schoolId: s.schoolId, academicYearId: current.academicYearId, gradeLevelId: current.gradeLevelId, sectionName: current.sectionName, enrolledSeats: { gt: 0 } }, data: { enrolledSeats: { decrement: 1 } } });
+    const enrollment = await tx.studentEnrollment.findFirst({ where: { id: current.id, organizationId: s.organizationId, schoolId: s.schoolId } });
+    await tx.auditLog.create({ data: { actorUserId: s.userId, organizationId: s.organizationId, schoolId: s.schoolId, action: "student.enrollment.assignment.changed", resourceType: "StudentEnrollment", resourceId: current.id, outcome: "SUCCESS", metadata: { studentId: current.studentId, fromGradeLevelId: current.gradeLevelId, toGradeLevelId: grade.id, fromSectionName: current.sectionName, toSectionName: sectionName, fromRollNumber: current.rollNumber, toRollNumber: rollNumber } } });
+    return { kind: "UPDATED" as const, enrollment };
+  }).catch((error: unknown) => {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P_ENROLLMENT_ASSIGNMENT_CONFLICT") return { kind: "CONCURRENT_CHANGE" as const };
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") return { kind: "ROLL_NUMBER_TAKEN" as const };
+    throw error;
+  });
+  if (result.kind === "NOT_FOUND") return res.status(404).json({ error: "Enrollment or active grade not found" });
+  if (result.kind === "NOT_ACTIVE") return res.status(409).json({ error: "Only an active enrolled record can be reassigned" });
+  if (result.kind === "ROLL_NUMBER_TAKEN") return res.status(409).json({ error: "Roll number is already assigned in this grade and academic year" });
+  if (result.kind === "AT_CAPACITY") return res.status(409).json({ error: "Target section is at capacity or its seat count changed; choose another section or retry" });
+  if (result.kind === "CONCURRENT_CHANGE") return res.status(409).json({ error: "Enrollment changed concurrently; reload and retry" });
+  return res.json({ data: result.enrollment });
 }));
 
 

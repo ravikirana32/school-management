@@ -274,7 +274,7 @@ parentRouter.get("/:organizationId/:schoolId/portal/children",authenticate,wrap(
     const links=guardianIds.length?await tx.studentGuardian.findMany({where:{organizationId,schoolId,guardianId:{in:guardianIds},canReceiveCommunications:true},select:{studentId:true,relationship:true,isPrimary:true,guardianId:true}}):[];
     const ids=[...new Set(links.map(link=>link.studentId))];
     if(!ids.length)return [];
-    const students=await tx.student.findMany({where:{id:{in:ids},organizationId,schoolId},select:{id:true,admissionNumber:true,firstName:true,lastName:true,preferredName:true,status:true,enrollments:{where:{status:"ENROLLED"},select:{academicYearId:true,gradeLevelId:true,sectionName:true,rollNumber:true,status:true},orderBy:{createdAt:"desc"},take:1}} ,orderBy:{firstName:"asc"}});
+    const students=await tx.student.findMany({where:{id:{in:ids},organizationId,schoolId},select:{id:true,admissionNumber:true,firstName:true,lastName:true,preferredName:true,status:true,leavingDate:true,enrollments:{where:{status:"ENROLLED"},select:{academicYearId:true,gradeLevelId:true,sectionName:true,rollNumber:true,status:true},orderBy:{createdAt:"desc"},take:1}} ,orderBy:{firstName:"asc"}});
     return students.map(student=>({ ...student, relationships:links.filter(link=>link.studentId===student.id).map(link=>({relationship:link.relationship,isPrimary:link.isPrimary})) }));
   });
   return res.json({data:children});

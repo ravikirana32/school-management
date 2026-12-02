@@ -74,7 +74,7 @@ process.env.S3_ACCESS_KEY_ID = "phase3-access-key";
 process.env.S3_SECRET_ACCESS_KEY = "phase3-secret-key-for-local-test";
 process.env.S3_FORCE_PATH_STYLE = "true";
 
-const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumRouter }, { admissionRouter }, { admissionPublicRouter }, { documentScanRouter }, { parentRouter }, { decryptInvitationPayload }, { issueAccessToken }, { withTenantContext }, { hasSchoolPermission }] = await Promise.all([
+const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumRouter }, { admissionRouter }, { admissionPublicRouter }, { documentScanRouter }, { parentRouter }, { studentRouter }, { decryptInvitationPayload }, { issueAccessToken }, { withTenantContext }, { hasSchoolPermission }] = await Promise.all([
   import("../../src/lib/prisma.js"),
   import("../../src/modules/organizations/organization.routes.js"),
   import("../../src/modules/schools/school-config.routes.js"),
@@ -83,6 +83,7 @@ const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumR
   import("../../src/modules/admissions/admission.public.routes.js"),
   import("../../src/modules/documents/document.routes.js"),
   import("../../src/modules/parents/parent.routes.js"),
+  import("../../src/modules/students/student.routes.js"),
   import("../../src/modules/parents/parent-invitations.js"),
   import("../../src/modules/auth/tokens.js"),
   import("../../src/modules/auth/tenant-context.js"),
@@ -96,6 +97,8 @@ const deniedUserId = `p3-denied-${randomUUID()}`;
 const deniedSessionId = `p3-denied-session-${randomUUID()}`;
 let parentUserId = "";
 const parentSessionId = `p3-parent-session-${randomUUID()}`;
+let studentUserId = "";
+const studentSessionId = `p4-student-session-${randomUUID()}`;
 const applicantEmail = `p3-family-${randomUUID()}@example.invalid`;
 const organizationSlug = `phase3-${randomUUID().slice(0, 12)}`;
 const schoolCode = `P3-${randomUUID().slice(0, 8).toUpperCase()}`;
@@ -106,8 +109,10 @@ app.use("/api/v1/schools", schoolConfigRouter);
 app.use("/api/v1/curriculum", curriculumRouter);
 app.use("/api/v1", documentScanRouter);
 app.use("/api/v1", parentRouter);
+app.use("/api/v1/parents", parentRouter);
 app.use("/api/v1", admissionPublicRouter);
 app.use("/api/v1", admissionRouter);
+app.use("/api/v1", studentRouter);
 const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   const status = typeof error === "object" && error !== null && "status" in error ? Number(error.status) : 500;
   return res.status(status >= 400 && status <= 599 ? status : 500).json({ error: error instanceof Error ? error.message : "Request failed" });
@@ -124,13 +129,14 @@ globalThis.fetch = async (_input, init) => {
 const api = `/api/v1`;
 const report = (label: string, passed: boolean) => {
   console.log(`${passed ? "PASS" : "FAIL"} ${label}`);
-  if (!passed) throw new Error(`Phase 3 acceptance failed: ${label}`);
+  if (!passed) throw new Error(`Acceptance failed: ${label}`);
 };
 
 try {
   await prisma.user.create({ data: { id: ownerId, email: ownerEmail, displayName: "Phase 3 Acceptance Admin", passwordHash: "unused-acceptance-password-hash" } });
   await prisma.userSession.create({ data: { id: ownerSessionId, userId: ownerId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60 * 60 * 1000) } });
   const created = await request(app).post(`${api}/organizations/onboard`).set("Authorization", `Bearer ${ownerToken}`).send({ organizationName: "Phase 3 Acceptance Organization", organizationSlug, schoolName: "Phase 3 Acceptance School", schoolCode, country: "IN", timezone: "Asia/Kolkata", planKey: "STARTER" });
+  if (created.status !== 201) console.log("Organization onboarding response:", created.status, created.body.error, created.body.details);
   report("new tenant owner can create an admissions-enabled organization, school, and trial", created.status === 201);
   const { organization, school } = created.body.data as { organization: { id: string }; school: { id: string } };
   const schoolPath = `${api}/schools/${organization.id}/${school.id}`;
@@ -239,11 +245,63 @@ try {
   const applicantStatus = await request(app).get(`${publicPath}/status/${trackingToken}`);
   const refreshedApplicantApplications = await request(app).get(`${publicPath}/applicant-account/applications`).set("Authorization", `Bearer ${applicantAccountToken}`);
   report("completed application status remains visible to the applicant account and tracking-token owner", refreshedApplicantApplications.body.data?.applications?.some((item: { status: string }) => item.status === "CONVERTED") && applicantStatus.status === 200 && applicantStatus.body.data?.status === "CONVERTED");
+  if (process.env.RUN_PHASE4_ACCEPTANCE === "true") {
+    const sourceEnrollment = enrollmentAndFamily.enrollments.find(row => row.status === "ENROLLED");
+    const nextYear = await request(app).post(`${schoolPath}/academic-years`).set("Authorization", `Bearer ${ownerToken}`).send({ name: "2027–28", code: "2027-28", startsOn: "2027-04-01", endsOn: "2028-03-31", makeCurrent: false });
+    const nextYearId = nextYear.body.data?.id as string;
+    const targetB = await request(app).post(`${admissionPath}/capacities`).set("Authorization", `Bearer ${ownerToken}`).send({ academicYearId: nextYearId, gradeLevelId: gradeId, sectionName: "B", capacity: 1 });
+    const targetC = await request(app).post(`${admissionPath}/capacities`).set("Authorization", `Bearer ${ownerToken}`).send({ academicYearId: nextYearId, gradeLevelId: gradeId, sectionName: "C", capacity: 1 });
+    const studentPath = `${api}/${organization.id}/${school.id}/students/${studentId}`;
+    const promotion = sourceEnrollment ? await request(app).post(`${studentPath}/enrollments/${sourceEnrollment.id}/promote`).set("Authorization", `Bearer ${ownerToken}`).send({ academicYearId: nextYearId, gradeLevelId: gradeId, sectionName: "B", rollNumber: "P4-01", enrolledOn: "2027-04-01", reason: "Year-end promotion" }) : null;
+    const promotionRetry = sourceEnrollment ? await request(app).post(`${studentPath}/enrollments/${sourceEnrollment.id}/promote`).set("Authorization", `Bearer ${ownerToken}`).send({ academicYearId: nextYearId, gradeLevelId: gradeId, sectionName: "B", rollNumber: "P4-01", enrolledOn: "2027-04-01", reason: "Year-end promotion" }) : null;
+    const targetEnrollmentId = promotion?.body.data?.id as string | undefined;
+    const reassignment = targetEnrollmentId ? await request(app).patch(`${studentPath}/enrollments/${targetEnrollmentId}/assignment`).set("Authorization", `Bearer ${ownerToken}`).send({ gradeLevelId: gradeId, sectionName: "C", rollNumber: "P4-02" }) : null;
+    report("promotion atomically closes the old year, claims the target seat, and reconciles retry", nextYear.status === 201 && targetB.status === 201 && sourceEnrollment !== undefined && promotion?.status === 201 && promotionRetry?.status === 200 && promotionRetry.body.data?.id === targetEnrollmentId);
+    report("active student can be reassigned to a new class/section with capacity checks", targetC.status === 201 && reassignment?.status === 200 && reassignment.body.data?.sectionName === "C");
+    studentUserId = `p4-student-${randomUUID()}`;
+    await prisma.user.create({ data: { id: studentUserId, email: `p4-student-${randomUUID()}@example.invalid`, displayName: "Phase 4 Student", passwordHash: "unused-acceptance-password-hash", emailVerifiedAt: new Date() } });
+    await prisma.userSession.create({ data: { id: studentSessionId, userId: studentUserId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60 * 60 * 1000) } });
+    await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, tx => tx.studentAccountLink.create({ data: { organizationId: organization.id, schoolId: school.id, studentId, userId: studentUserId, linkedBy: ownerId } }));
+    const studentToken = await issueAccessToken({ sub: studentUserId, sessionId: studentSessionId });
+    const activeStudentSchools = await request(app).get(`${api}/students/me/schools`).set("Authorization", `Bearer ${studentToken}`);
+    if (activeStudentSchools.status !== 200 || !activeStudentSchools.body.data?.some((item: { student: { id: string } }) => item.student.id === studentId)) {
+      const linkProbe = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, tx => tx.studentAccountLink.findFirst({ where: { studentId, userId: studentUserId, isActive: true } }));
+      const tenantProbe = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: studentUserId }, async tx => ({ school: await tx.school.findFirst({ where: { id: school.id, organizationId: organization.id, isActive: true }, select: { id: true } }), organization: await tx.organization.findFirst({ where: { id: organization.id, isActive: true }, select: { id: true } }), student: await tx.student.findFirst({ where: { id: studentId, organizationId: organization.id, schoolId: school.id, status: "ACTIVE" }, select: { id: true } }) }));
+      console.log("Active student school response:", activeStudentSchools.status, activeStudentSchools.body.error, activeStudentSchools.body.data, Boolean(linkProbe), tenantProbe);
+    }
+    report("student app discovers the active linked student after promotion", activeStudentSchools.status === 200 && activeStudentSchools.body.data?.some((item: { student: { id: string } }) => item.student.id === studentId));
+    const transferred = await request(app).post(`${studentPath}/status`).set("Authorization", `Bearer ${ownerToken}`).send({ toStatus: "TRANSFERRED", reason: "Family relocated to another city", effectiveAt: "2027-06-30" });
+    const exitedStudentSchools = await request(app).get(`${api}/students/me/schools`).set("Authorization", `Bearer ${studentToken}`);
+    await prisma.userSession.create({ data: { id: parentSessionId, userId: parentUserId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60 * 60 * 1000) } });
+    const parentToken = await issueAccessToken({ sub: parentUserId, sessionId: parentSessionId });
+    const parentChildren = await request(app).get(`${api}/parents/${organization.id}/${school.id}/portal/children`).set("Authorization", `Bearer ${parentToken}`);
+    const familyChild = (parentChildren.body.data || []).find((item: { id: string }) => item.id === studentId);
+    if (parentChildren.status !== 200 || !familyChild || exitedStudentSchools.body.data?.some((item: { student: { id: string } }) => item.student.id === studentId)) console.log("Phase 4 family/student response:", parentChildren.status, parentChildren.body.error, familyChild, exitedStudentSchools.status, exitedStudentSchools.body.data);
+    const phase4Snapshot = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, async tx => {
+      const [student, enrollments, history, capacities, guardianLinks, audit] = await Promise.all([
+        tx.student.findFirst({ where: { id: studentId, organizationId: organization.id, schoolId: school.id } }),
+        tx.studentEnrollment.findMany({ where: { studentId, organizationId: organization.id, schoolId: school.id }, orderBy: { enrolledOn: "asc" } }),
+        tx.studentStatusHistory.findMany({ where: { studentId, organizationId: organization.id, schoolId: school.id } }),
+        tx.gradeSectionCapacity.findMany({ where: { organizationId: organization.id, schoolId: school.id, academicYearId: { in: [yearId, nextYearId] } } }),
+        tx.studentGuardian.findMany({ where: { studentId, organizationId: organization.id, schoolId: school.id } }),
+        tx.auditLog.findMany({ where: { organizationId: organization.id, schoolId: school.id, resourceType: "StudentEnrollment", resourceId: targetEnrollmentId } })
+      ]);
+      return { student, enrollments, history, capacities, guardianLinks, audit };
+    });
+    const seat = (academicYearId: string, sectionName: string) => phase4Snapshot.capacities.find(row => row.academicYearId === academicYearId && row.sectionName === sectionName)?.enrolledSeats;
+    report("transfer closes active enrollment, returns section seats, and preserves guardian link plus audit/history", transferred.status === 201 && phase4Snapshot.student?.status === "TRANSFERRED" && phase4Snapshot.enrollments.every(row => row.status !== "ENROLLED") && seat(yearId, "A") === 0 && seat(nextYearId, "B") === 0 && seat(nextYearId, "C") === 0 && phase4Snapshot.history.some(row => row.toStatus === "TRANSFERRED") && phase4Snapshot.audit.some(row => row.action === "student.enrollment.promoted") && phase4Snapshot.guardianLinks.length === 1);
+    report("parent family view reflects transfer date and student app access is removed", familyChild?.status === "TRANSFERRED" && String(familyChild.leavingDate).startsWith("2027-06-30") && exitedStudentSchools.status === 200 && !exitedStudentSchools.body.data?.some((item: { student: { id: string } }) => item.student.id === studentId));
+    console.log("P593 Phase 4 restricted-role student/family lifecycle acceptance: PASS");
+  }
   console.log("P592 Phase 3 restricted-role admission-to-enrollment acceptance: PASS");
 } finally {
   globalThis.fetch = originalFetch;
-  await prisma.userSession.deleteMany({ where: { id: { in: [ownerSessionId, deniedSessionId, parentSessionId] } } }).catch(() => undefined);
-  await prisma.user.deleteMany({ where: { id: { in: [ownerId, deniedUserId, ...(parentUserId ? [parentUserId] : [])] } } }).catch(() => undefined);
+  await prisma.userSession.deleteMany({ where: { id: { in: [ownerSessionId, deniedSessionId, parentSessionId, studentSessionId] } } }).catch(() => undefined);
+  await prisma.user.deleteMany({ where: { id: { in: [ownerId, deniedUserId, ...(parentUserId ? [parentUserId] : []), ...(studentUserId ? [studentUserId] : [])] } } }).catch(() => undefined);
   await prisma.$disconnect();
   await new Promise<void>(resolve => objectServer.close(() => resolve()));
 }
+// Imported worker/provider clients may retain Redis handles; this acceptance is
+// a one-shot process, so exit after all explicit cleanup has completed.
+await new Promise<void>(resolve => setTimeout(resolve, 100));
+process.exit(0);
