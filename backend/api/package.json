@@ -86,6 +86,7 @@
     "accept:p591:live": "tsx prisma/tests/p591-phase2-onboarding-acceptance.ts",
     "accept:p592:live": "tsx prisma/tests/p592-phase3-admission-acceptance.ts",
     "accept:p593:live": "tsx prisma/tests/p593-phase4-student-lifecycle-acceptance.ts",
+    "accept:p594:live": "tsx prisma/tests/p594-phase5-academic-acceptance.ts",
     "verify:p472": "node ../../scripts/verify-p472-security-cycle-closure.mjs",
     "verify:p513": "node ../../scripts/verify-p513-fee-concessions.mjs",
     "verify:p539": "node ../../scripts/verify-p539-health-privacy-scopes.mjs",

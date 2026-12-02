@@ -1,18 +1,20 @@
 export type AssessmentMark = { studentId: string; score: number; remarks?: string };
+export type AssessmentGradeBand = { minimumPercent: number; grade: string; gradePoint?: number };
+const defaultBands: AssessmentGradeBand[] = [{minimumPercent:90,grade:"A+"},{minimumPercent:80,grade:"A"},{minimumPercent:70,grade:"B"},{minimumPercent:60,grade:"C"},{minimumPercent:50,grade:"D"},{minimumPercent:40,grade:"E"},{minimumPercent:0,grade:"F"}];
 
-export function calculateExamResult(mark: AssessmentMark, maxMarks: number, passMarks = 0) {
+export function calculateExamResult(mark: AssessmentMark, maxMarks: number, passMarks = 0, gradeBands: AssessmentGradeBand[] = defaultBands) {
   const safeMax = Number(maxMarks);
   const safeScore = Number(mark.score);
   if (!Number.isFinite(safeMax) || safeMax <= 0) throw new Error("Maximum marks must be positive");
   if (!Number.isFinite(safeScore) || safeScore < 0 || safeScore > safeMax) throw new Error("Score is outside the valid range");
   const percentage = Math.round((safeScore / safeMax) * 10000) / 100;
-  const grade = percentage >= 90 ? "A+" : percentage >= 80 ? "A" : percentage >= 70 ? "B" : percentage >= 60 ? "C" : percentage >= 50 ? "D" : percentage >= 40 ? "E" : "F";
-  return { studentId: mark.studentId, score: safeScore, maxMarks: safeMax, percentage, grade, pass: safeScore >= Number(passMarks), remarks: mark.remarks || null };
+  const gradeBand = [...gradeBands].sort((a,b)=>b.minimumPercent-a.minimumPercent).find(band=>percentage>=band.minimumPercent) || gradeBands[gradeBands.length-1] || defaultBands[defaultBands.length-1]!;
+  return { studentId: mark.studentId, score: safeScore, maxMarks: safeMax, percentage, grade:gradeBand.grade, gradePoint:gradeBand.gradePoint??null, pass: safeScore >= Number(passMarks), remarks: mark.remarks || null };
 }
 
 
-export function summarizeExamResults(marks: AssessmentMark[], maxMarks: number, passMarks = 0) {
-  const results = marks.map(mark => calculateExamResult(mark, maxMarks, passMarks));
+export function summarizeExamResults(marks: AssessmentMark[], maxMarks: number, passMarks = 0, gradeBands: AssessmentGradeBand[] = defaultBands) {
+  const results = marks.map(mark => calculateExamResult(mark, maxMarks, passMarks, gradeBands));
   const passed = results.filter(result => result.pass).length;
   const failed = results.length - passed;
   const totalScore = results.reduce((sum, result) => sum + result.score, 0);

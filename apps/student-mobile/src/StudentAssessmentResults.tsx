@@ -9,6 +9,7 @@ type Exam = {
   maxMarks: number;
   passMarks: number;
   score: number | null;
+  markStatus?: 'PRESENT' | 'ABSENT' | 'EXEMPT';
   remarks?: string | null;
   percentage: number | null;
   status: string;
@@ -75,7 +76,7 @@ export function StudentAssessmentResults({ api, token, organizationId, schoolId 
         exams.length ? exams.map((exam) => (
           <View key={exam.id} style={s.item}>
             <Text style={s.strong}>{exam.examName} · {exam.subjectName}</Text>
-            <Text style={s.muted}>{exam.examDate.slice(0, 10)} · {exam.score === null ? 'Result not released' : `${exam.score} / ${exam.maxMarks}`}</Text>
+            <Text style={s.muted}>{exam.examDate.slice(0, 10)} · {exam.markStatus === 'ABSENT' ? 'Absent' : exam.markStatus === 'EXEMPT' ? 'Exempt' : exam.score === null ? 'Result not released' : `${exam.score} / ${exam.maxMarks}`}</Text>
             {exam.percentage !== null ? <Text style={s.score}>{exam.percentage.toFixed(1)}%</Text> : null}
             {exam.remarks ? <Text style={s.muted}>{exam.remarks}</Text> : null}
           </View>

@@ -102,12 +102,21 @@ app.get('/api/v1', (_req: Request, res: Response) => {
 // Intentional public endpoints: privacy-minimized/rate-limited report-card verification and public tenant discovery.
 app.use("/api/v1/public", reportCardVerificationRouter);
 app.use("/api/v1/public", tenantPublicRouter);
+// Public admissions routes must precede tenant routers that install router-wide
+// authentication middleware, even when those routers do not own this path.
+app.use("/api/v1", admissionPublicRouter);
+// The scanner callback authenticates the provider with its timestamped HMAC.
+// Mount it before router-wide bearer authentication so that its own signature
+// check is the only authentication path for this endpoint.
+app.use("/api/v1", documentScanRouter);
+// Parent invitation acceptance is token-authenticated and intentionally has no
+// bearer session yet; mount its per-route-authenticated router before global
+// root routers so that invite acceptance remains reachable.
+app.use("/api/v1", parentRouter);
 // Intentional public provider callback: raw-body HMAC, provider binding, rate limit and idempotency are enforced in the router.
 app.use("/api/v1/webhooks/notifications", notificationDeliveryWebhookRouter);
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1", notificationSuppressionRouter);
-app.use("/api/v1", documentScanRouter);
-app.use("/api/v1", parentRouter);
 // Parent Mobile uses the `/parents/:organizationId/:schoolId/portal/...` API
 // namespace; keep it mapped to the same tenant-scoped parent handlers.
 app.use("/api/v1/parents", parentRouter);
@@ -127,7 +136,6 @@ app.use("/api/v1/finance", financeConfigurationRouter);
 app.use("/api/v1/curriculum", curriculumRouter);
 
 app.use("/api/v1", studentRouter);
-app.use("/api/v1", admissionPublicRouter);
 app.use("/api/v1", admissionRouter);
 app.use("/api/v1", staffRouter);
 app.use("/api/v1", teacherMembershipRouter);

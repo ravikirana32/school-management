@@ -2030,6 +2030,7 @@ model HomeworkAssignment {
   studentId String
   title String
   subjectName String
+  curriculumSubjectId String?
   description String
   dueAt DateTime?
   attachmentMetadata Json?
@@ -2045,6 +2046,7 @@ model HomeworkAssignment {
   @@unique([id, organizationId, schoolId])
   @@unique([id, studentId, organizationId, schoolId])
   @@index([organizationId, schoolId, studentId, status, dueAt])
+  @@index([organizationId, schoolId, curriculumSubjectId])
   @@index([organizationId, schoolId, createdAt(sort: Desc), id(sort: Desc)], map: "HomeworkAssignment_school_created_id_idx")
 }
 
@@ -3083,6 +3085,7 @@ model SchoolAssessmentExam {
   gradeLevelId String
   sectionName String? @db.VarChar(40)
   subjectName String @db.VarChar(120)
+  curriculumSubjectId String?
   examName String @db.VarChar(160)
   examDate DateTime @db.Date
   maxMarks Decimal @db.Decimal(7,2)
@@ -3094,6 +3097,7 @@ model SchoolAssessmentExam {
   updatedAt DateTime @updatedAt
   @@unique([id, organizationId, schoolId])
   @@index([organizationId, schoolId, academicYearId, gradeLevelId, examDate])
+  @@index([organizationId, schoolId, curriculumSubjectId])
   @@index([organizationId, schoolId, status, createdAt])
 }
 

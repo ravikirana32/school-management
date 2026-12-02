@@ -4,7 +4,7 @@ import { hasSchoolPermission } from "./authorization";
 type SchoolMembership = { organization: { id: string; name: string; slug: string }; school: { id: string; name: string; code: string; timezone: string } };
 type AcademicYear = { id: string; name: string; code: string; isCurrent: boolean; status: string; startsOn: string; endsOn: string };
 type SessionValue = {
-  api: string; token: string; refreshToken: string; userEmail: string;
+  api: string; token: string; refreshToken: string; userEmail: string; userId: string;
   org: string; school: string; year: string; years: AcademicYear[]; memberships: SchoolMembership[]; selectedMembership: string;
   permissions: string[]; permissionsLoading: boolean;
   can: (permission: string) => boolean;
@@ -24,6 +24,7 @@ export function SchoolAdminSessionProvider({ children }: { children: React.React
   const [refreshToken, setRefreshToken] = useState("");
   const [sessionReady, setSessionReady] = useState(false);
   const [userEmail, setUserEmail] = useState("");
+  const [userId, setUserId] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [forgotMode, setForgotMode] = useState(false);
@@ -74,7 +75,7 @@ export function SchoolAdminSessionProvider({ children }: { children: React.React
         headers.set("Authorization", `Bearer ${nextToken}`);
         response = await fetch(url, { ...init, headers });
       } catch (error) {
-        setToken(""); setRefreshToken(""); setSessionReady(false); setUserEmail(""); setMemberships([]); setSelected(""); setYears([]); setYear(""); setPermissions([]);
+        setToken(""); setRefreshToken(""); setSessionReady(false); setUserEmail(""); setUserId(""); setMemberships([]); setSelected(""); setYears([]); setYear(""); setPermissions([]);
         throw error;
       }
     }
@@ -92,6 +93,7 @@ export function SchoolAdminSessionProvider({ children }: { children: React.React
       throw new Error(identityPayload.error || "Unable to validate the signed-in identity");
     }
     setUserEmail(identityPayload.user.email || "");
+    setUserId(identityPayload.user.id);
     const mfaResponse = await fetch(`${base}/api/v1/auth/mfa/status`, { headers: { Authorization: `Bearer ${activeToken || token}` } });
     const mfaPayload = await mfaResponse.json().catch(() => ({}));
     if (!mfaResponse.ok) throw new Error(mfaPayload.error || "Unable to load MFA policy");
@@ -155,7 +157,7 @@ export function SchoolAdminSessionProvider({ children }: { children: React.React
       setToken(result.accessToken); setRefreshToken(result.refreshToken); setPassword("");
       await loadMemberships(result.accessToken);
     } catch (error) {
-      setToken(""); setRefreshToken(""); setSessionReady(false); setUserEmail(""); setMemberships([]); setSelected(""); setYears([]); setYear(""); setPermissions([]); setPermissionScope(""); setMfaStatus(null);
+      setToken(""); setRefreshToken(""); setSessionReady(false); setUserEmail(""); setUserId(""); setMemberships([]); setSelected(""); setYears([]); setYear(""); setPermissions([]); setPermissionScope(""); setMfaStatus(null);
       setMessage(error instanceof Error ? error.message : "Sign-in failed");
     }
     finally { setBusy(false); }
@@ -163,7 +165,7 @@ export function SchoolAdminSessionProvider({ children }: { children: React.React
   async function signOut() {
     setBusy(true);
     try { if (refreshToken) await auth("/logout", { refreshToken }); } catch { /* local credentials are still cleared */ }
-    setToken(""); setRefreshToken(""); setSessionReady(false); setUserEmail(""); setMemberships([]); setSelected(""); setYears([]); setYear(""); setPermissions([]); setPermissionScope(""); setMfaStatus(null); setMfaCode(""); setMfaEnrollmentSecret(""); setBusy(false); setMessage("Signed out.");
+    setToken(""); setRefreshToken(""); setSessionReady(false); setUserEmail(""); setUserId(""); setMemberships([]); setSelected(""); setYears([]); setYear(""); setPermissions([]); setPermissionScope(""); setMfaStatus(null); setMfaCode(""); setMfaEnrollmentSecret(""); setBusy(false); setMessage("Signed out.");
   }
   useEffect(() => {
     let cancelled = false;
@@ -199,7 +201,7 @@ export function SchoolAdminSessionProvider({ children }: { children: React.React
   }, [token, org, school, base]);
 
   const activePermissions = permissionScope === `${org}::${school}` ? permissions : [];
-  const value = useMemo<SessionValue>(() => ({ api: base, token, refreshToken, userEmail, org, school, year, years, memberships, selectedMembership: selected, permissions: activePermissions, permissionsLoading, can: (permission: string) => hasSchoolPermission(activePermissions, permission), mfaStatus, refreshMfaStatus, verifyMfa, setYear, setSelectedMembership: setSelected, signOut, setToken, setRefreshToken, refreshSession, request, reloadAcademicYears }), [base, token, refreshToken, userEmail, org, school, year, years, memberships, selected, activePermissions, permissionsLoading, mfaStatus, refreshMfaStatus, verifyMfa, signOut, refreshSession, request, reloadAcademicYears]);
+  const value = useMemo<SessionValue>(() => ({ api: base, token, refreshToken, userEmail, userId, org, school, year, years, memberships, selectedMembership: selected, permissions: activePermissions, permissionsLoading, can: (permission: string) => hasSchoolPermission(activePermissions, permission), mfaStatus, refreshMfaStatus, verifyMfa, setYear, setSelectedMembership: setSelected, signOut, setToken, setRefreshToken, refreshSession, request, reloadAcademicYears }), [base, token, refreshToken, userEmail, userId, org, school, year, years, memberships, selected, activePermissions, permissionsLoading, mfaStatus, refreshMfaStatus, verifyMfa, signOut, refreshSession, request, reloadAcademicYears]);
   const mfaPending = Boolean(sessionReady && token && mfaStatus?.policy?.required && (mfaStatus.policy.challengeRequired || mfaStatus.policy.enrollmentRequired));
   return <Context.Provider value={value}>
     {!sessionReady ? <main className="auth-page">

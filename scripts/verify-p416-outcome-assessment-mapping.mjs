@@ -11,7 +11,7 @@ const checks = [
   ['Prisma mapping model exists', schema.includes('model CurriculumOutcomeAssessmentMapping {')],
   ['Mapping has tenant organization and school fields', /model CurriculumOutcomeAssessmentMapping[\s\S]*?organizationId String[\s\S]*?schoolId String/.test(schema)],
   ['Mapping unique constraint outcome-exam pair', /@@unique\(\[schoolId, outcomeId, examId\]\)/.test(schema)],
-  ['Mapping has outcome and exam indexes', /@@index\(\[organizationId, schoolId, outcomeId\]\)/.test(schema) && /@@index\(\[organizationId, schoolId, examId\]\)/.test(schema)],
+  ['Mapping has outcome and exam indexes', /@@index\(\[organizationId, schoolId, outcomeId\](?:, map: \"[^\"]+\")?\)/.test(schema) && /@@index\(\[organizationId, schoolId, examId\](?:, map: \"[^\"]+\")?\)/.test(schema)],
   ['Migration adds outcome tenant composite unique', migration.includes('CurriculumOutcome_id_org_school_key')],
   ['Migration enforces school FK', migration.includes('CurriculumOutcomeAssessmentMapping_school_org_fkey')],
   ['Migration enforces outcome tenant scope FK', migration.includes('CurriculumOutcomeAssessmentMapping_outcome_scope_fkey')],

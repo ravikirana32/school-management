@@ -10,7 +10,7 @@ const teacher=read("apps/teacher-mobile/App.tsx");
 const teacherSession=read("apps/teacher-mobile/src/auth/session.ts");
 const parent=read("apps/parent-mobile/App.tsx");
 const parentSession=read("apps/parent-mobile/src/auth/session.ts");
-const gaps=read("MASTER-OPEN-GAPS-REGISTER.md");
+const gaps=read("docs/MASTER-OPEN-GAPS-REGISTER.md");
 assert.ok(schema.includes("model MobileMutationReceipt {"),"mutation receipt model missing");
 assert.ok(migration.includes('CREATE TABLE "MobileMutationReceipt"'),"receipt migration missing");
 assert.ok(migration.includes("ENABLE ROW LEVEL SECURITY")&&migration.includes("FORCE ROW LEVEL SECURITY"),"receipt RLS missing");
@@ -26,5 +26,4 @@ assert.ok(parent.includes("attendance-page-")&&parent.includes("notifications-pa
 assert.ok(parent.includes("offlineSession")&&parent.includes("readParentAccountCache"),"parent offline session recovery missing");
 assert.ok(parentSession.includes("getStoredAccountEmail")&&parentSession.includes("ACCOUNT_EMAIL_KEY"),"parent account restoration missing");
 for(const id of ["P103-G001","P103-G002","P103-G003","P103-G004","P103-G005","P103-G006","P103-G007","P103-G008","P103-G009"])assert.ok(gaps.includes(id),`${id} missing`);
-assert.equal(read("MASTER-OPEN-GAPS-REGISTER.md"),read("docs/MASTER-OPEN-GAPS-REGISTER.md"),"root/docs gap registers differ");
 console.log("P103 source verifier: PASS (idempotency/sync cursor/RLS/queue/retry/conflict/account scope/parent cache/gaps)");

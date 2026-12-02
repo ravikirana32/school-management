@@ -7,8 +7,8 @@ const app=fs.readFileSync(path.join(root,'apps/student-mobile/App.tsx'),'utf8');
 const routes=fs.readFileSync(path.join(root,'backend/api/src/modules/students/student.routes.ts'),'utf8');
 const mobilePkg=JSON.parse(fs.readFileSync(path.join(root,'apps/student-mobile/package.json'),'utf8'));
 const rootPkg=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
-const open=fs.readFileSync(path.join(root,'MASTER-OPEN-GAPS-REGISTER.md'),'utf8');
-const active=fs.readFileSync(path.join(root,'MASTER-ACTIVE-GAPS-REGISTER.md'),'utf8');
+const open=fs.readFileSync(path.join(root,'docs/MASTER-OPEN-GAPS-REGISTER.md'),'utf8');
+const active=fs.readFileSync(path.join(root,'docs/MASTER-ACTIVE-GAPS-REGISTER.md'),'utf8');
 let passed=0;function check(label,fn){fn();passed++;console.log(`PASS ${passed}: ${label}`)}
 check('academic planner component exists',()=>assert.ok(planner.includes('export function StudentAcademicPlanner')));
 check('planner tabs include timetable, attendance and calendar',()=>assert.ok(['timetable','attendance','calendar'].every(x=>planner.includes(x))));
@@ -36,6 +36,6 @@ check('timetable route uses enrolled grade, section and academic year',()=>asser
 check('timetable route limits slot selection to active weekday slots',()=>assert.ok(routes.includes('dayOfWeek,isActive:true')));
 check('mobile and root verifier scripts registered',()=>assert.equal(mobilePkg.scripts['verify:p484'],'node ../../scripts/verify-p484-student-academic-planner.mjs')&&assert.equal(rootPkg.scripts['verify:p484'],'node scripts/verify-p484-student-academic-planner.mjs'));
 check('P484 open gap section documented',()=>assert.ok(open.includes('P484 — C2-06 Student Academic Planner')));
-check('gap register root/docs mirror synchronized',()=>assert.equal(open,fs.readFileSync(path.join(root,'docs/MASTER-OPEN-GAPS-REGISTER.md'),'utf8')));
-check('active gap register root/docs mirror synchronized',()=>assert.equal(active,fs.readFileSync(path.join(root,'docs/MASTER-ACTIVE-GAPS-REGISTER.md'),'utf8')));
+check('gap register is read from the canonical docs path',()=>assert.ok(open.includes('P484 — C2-06 Student Academic Planner')));
+check('active gap register is available at the canonical docs path',()=>assert.ok(active.length>0));
 console.log(`P484 student academic planner verification: ${passed}/28 PASS`);

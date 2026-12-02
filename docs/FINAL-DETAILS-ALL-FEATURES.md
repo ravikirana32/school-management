@@ -33,7 +33,7 @@ The following original feature inventory is retained as the detailed domain base
 **Baseline archive:** `school-management-saas-P358-cumulative.zip`  
 **Purpose:** This document is the master functional inventory and Cycle 2 (C2) implementation plan. Work phase-by-phase from this document. Preserve existing code; audit before reworking. A feature is not considered complete merely because a model, route, screen, or static verifier exists.
 
-**Phase status addendum (2026-11-29):** Phase 2 (organization-to-school provisioning and onboarding), Phase 3 (public admission to enrolled student) and Phase 4 (student and family lifecycle) are complete per restricted-role PostgreSQL acceptances P591, P592 and P593. P593 covered atomic promotion/rollover, class/section reassignment, transfer/exit, seat release, status and audit history, guardian-link retention, Parent family status and Student access removal. See the phase closures and evidence in `SCHOOL-MANAGEMENT-SAAS-MASTER-FUNCTIONALITY-ROADMAP.md`. Historical F03/F04 entries below preserve their earlier state and are not the current phase status. Phase 5 is next pending.
+**Phase status addendum (2026-12-02):** Phases 2–5 are complete per restricted-role PostgreSQL acceptances P591–P594. P593 covered student promotion/rollover, section reassignment and transfer/exit; P594 covered the academic delivery and classroom loop, including term result aggregation and report publication. See `SCHOOL-MANAGEMENT-SAAS-MASTER-FUNCTIONALITY-ROADMAP.md` and `docs/phases/P594/P594-STATUS.md`. Historical F03/F04 entries below preserve their earlier state and are not the current phase status. Native mobile device acceptance and broader offline/retry items remain recorded in P103.
 
 
 ## 1. Baseline assessment and rules

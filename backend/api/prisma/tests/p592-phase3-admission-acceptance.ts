@@ -44,11 +44,17 @@ const objectServer = createServer(async (req, res) => {
     return;
   }
   if (req.method === "PUT") {
-    const copySource = decodeURIComponent(String(req.headers["x-amz-copy-source"] || "")).replace(/^\//, "").split("/").slice(1).join("/");
-    const source = objects.get(copySource);
-    if (!source) { res.writeHead(404).end(); return; }
-    objects.set(key, source);
-    res.writeHead(200, { "content-type": "application/xml" }).end("<CopyObjectResult><ETag>\"phase3\"</ETag></CopyObjectResult>");
+    const copyHeader = String(req.headers["x-amz-copy-source"] || "");
+    if (copyHeader) {
+      const copySource = decodeURIComponent(copyHeader).replace(/^\//, "").split("/").slice(1).join("/");
+      const source = objects.get(copySource);
+      if (!source) { res.writeHead(404).end(); return; }
+      objects.set(key, source);
+      res.writeHead(200, { "content-type": "application/xml" }).end("<CopyObjectResult><ETag>\"phase3\"</ETag></CopyObjectResult>");
+      return;
+    }
+    objects.set(key, { body, mimeType: String(req.headers["content-type"] || "application/octet-stream"), documentId: String(req.headers["x-amz-meta-document-id"] || "") });
+    res.writeHead(200, { etag: "\"phase5\"" }).end();
     return;
   }
   if (req.method === "DELETE") { objects.delete(key); res.writeHead(204).end(); return; }
@@ -74,11 +80,15 @@ process.env.S3_ACCESS_KEY_ID = "phase3-access-key";
 process.env.S3_SECRET_ACCESS_KEY = "phase3-secret-key-for-local-test";
 process.env.S3_FORCE_PATH_STYLE = "true";
 
-const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumRouter }, { admissionRouter }, { admissionPublicRouter }, { documentScanRouter }, { parentRouter }, { studentRouter }, { decryptInvitationPayload }, { issueAccessToken }, { withTenantContext }, { hasSchoolPermission }] = await Promise.all([
+const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumRouter }, { assessmentRouter }, { attendanceRouter }, { reportCardRouter }, { teacherTimetableRouter }, { admissionRouter }, { admissionPublicRouter }, { documentScanRouter }, { parentRouter }, { studentRouter }, { decryptInvitationPayload }, { issueAccessToken }, { withTenantContext }, { hasSchoolPermission }] = await Promise.all([
   import("../../src/lib/prisma.js"),
   import("../../src/modules/organizations/organization.routes.js"),
   import("../../src/modules/schools/school-config.routes.js"),
   import("../../src/modules/curriculum/curriculum.routes.js"),
+  import("../../src/modules/assessments/assessment.routes.js"),
+  import("../../src/modules/attendance/attendance.routes.js"),
+  import("../../src/modules/report-cards/report-card.routes.js"),
+  import("../../src/modules/staff/teacher-timetable.routes.js"),
   import("../../src/modules/admissions/admission.routes.js"),
   import("../../src/modules/admissions/admission.public.routes.js"),
   import("../../src/modules/documents/document.routes.js"),
@@ -97,6 +107,8 @@ const deniedUserId = `p3-denied-${randomUUID()}`;
 const deniedSessionId = `p3-denied-session-${randomUUID()}`;
 let parentUserId = "";
 const parentSessionId = `p3-parent-session-${randomUUID()}`;
+const phase5UserIds: string[] = [];
+const phase5SessionIds: string[] = [];
 let studentUserId = "";
 const studentSessionId = `p4-student-session-${randomUUID()}`;
 const applicantEmail = `p3-family-${randomUUID()}@example.invalid`;
@@ -104,13 +116,17 @@ const organizationSlug = `phase3-${randomUUID().slice(0, 12)}`;
 const schoolCode = `P3-${randomUUID().slice(0, 8).toUpperCase()}`;
 const app = express();
 app.use(express.json({ verify: (req, _res, buffer) => { (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer); } }));
+app.use("/api/v1", admissionPublicRouter);
+app.use("/api/v1", documentScanRouter);
+app.use("/api/v1", parentRouter);
 app.use("/api/v1/organizations", organizationRouter);
 app.use("/api/v1/schools", schoolConfigRouter);
 app.use("/api/v1/curriculum", curriculumRouter);
-app.use("/api/v1", documentScanRouter);
-app.use("/api/v1", parentRouter);
+app.use("/api/v1", assessmentRouter);
+app.use("/api/v1", attendanceRouter);
+app.use("/api/v1", reportCardRouter);
+app.use("/api/v1", teacherTimetableRouter);
 app.use("/api/v1/parents", parentRouter);
-app.use("/api/v1", admissionPublicRouter);
 app.use("/api/v1", admissionRouter);
 app.use("/api/v1", studentRouter);
 const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
@@ -245,6 +261,106 @@ try {
   const applicantStatus = await request(app).get(`${publicPath}/status/${trackingToken}`);
   const refreshedApplicantApplications = await request(app).get(`${publicPath}/applicant-account/applications`).set("Authorization", `Bearer ${applicantAccountToken}`);
   report("completed application status remains visible to the applicant account and tracking-token owner", refreshedApplicantApplications.body.data?.applications?.some((item: { status: string }) => item.status === "CONVERTED") && applicantStatus.status === 200 && applicantStatus.body.data?.status === "CONVERTED");
+  if (process.env.RUN_PHASE5_ACCEPTANCE === "true") {
+    const phase5StudentUserId = `p5-student-${randomUUID()}`;
+    const phase5StudentSessionId = `p5-student-session-${randomUUID()}`;
+    const phase5ReviewerId = `p5-reviewer-${randomUUID()}`;
+    const phase5ReviewerSessionId = `p5-reviewer-session-${randomUUID()}`;
+    const phase5ParentSessionId = `p5-parent-session-${randomUUID()}`;
+    phase5UserIds.push(phase5StudentUserId, phase5ReviewerId);
+    phase5SessionIds.push(phase5StudentSessionId, phase5ReviewerSessionId, phase5ParentSessionId);
+    await prisma.user.createMany({ data: [
+      { id: phase5StudentUserId, email: `p5-student-${randomUUID()}@example.invalid`, displayName: "Phase 5 Student", passwordHash: "unused-acceptance-password-hash", emailVerifiedAt: new Date() },
+      { id: phase5ReviewerId, email: `p5-reviewer-${randomUUID()}@example.invalid`, displayName: "Phase 5 Reviewer", passwordHash: "unused-acceptance-password-hash", emailVerifiedAt: new Date() }
+    ] });
+    await prisma.userSession.createMany({ data: [
+      { id: phase5StudentSessionId, userId: phase5StudentUserId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60 * 60 * 1000) },
+      { id: phase5ReviewerSessionId, userId: phase5ReviewerId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60 * 60 * 1000) },
+      { id: phase5ParentSessionId, userId: parentUserId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60 * 60 * 1000) }
+    ] });
+    const phase5ReviewerRoles = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, async tx => tx.userRoleAssignment.findMany({ where: { userId: ownerId, organizationId: organization.id, schoolId: school.id }, select: { roleId: true, scopeType: true, organizationId: true, schoolId: true } }));
+    await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, async tx => {
+      await tx.organizationMembership.create({ data: { userId: phase5ReviewerId, organizationId: organization.id, status: "ACTIVE", joinedAt: new Date() } });
+      await tx.schoolMembership.create({ data: { userId: phase5ReviewerId, organizationId: organization.id, schoolId: school.id, status: "ACTIVE", joinedAt: new Date() } });
+      await tx.userRoleAssignment.createMany({ data: phase5ReviewerRoles.map(role => ({ ...role, userId: phase5ReviewerId, assignedBy: ownerId })) });
+    });
+    const phase5Setup = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, async tx => {
+      await tx.schoolBoardProfile.upsert({ where: { schoolId: school.id }, create: { organizationId: organization.id, schoolId: school.id, boardKey: "CUSTOM", boardName: "Phase 5 Test Board", createdBy: ownerId }, update: { boardKey: "CUSTOM", boardName: "Phase 5 Test Board" } });
+      const version = await tx.curriculumVersion.create({ data: { organizationId: organization.id, schoolId: school.id, academicYearId: yearId, name: "Phase 5 Curriculum", code: `P5-${randomUUID().slice(0, 8)}`, boardKey: "CUSTOM", status: "ACTIVE", createdBy: ownerId } });
+      const subject = await tx.curriculumSubject.create({ data: { organizationId: organization.id, schoolId: school.id, curriculumVersionId: version.id, gradeLevelId: gradeId, code: `MATH-${randomUUID().slice(0, 6)}`, name: "Mathematics", isMandatory: true } });
+      const staff = await tx.staffMember.create({ data: { organizationId: organization.id, schoolId: school.id, employeeNumber: `P5-${randomUUID().slice(0, 8)}`, firstName: "Assessment", lastName: "Teacher", status: "ACTIVE", userId: ownerId, createdBy: ownerId } });
+      const assignment = await tx.teacherAssignment.create({ data: { organizationId: organization.id, schoolId: school.id, staffMemberId: staff.id, academicYearId: yearId, gradeLevelId: gradeId, sectionName: "A", curriculumSubjectId: subject.id, isClassTeacher: false, createdBy: ownerId } });
+      const weekday = ((new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`).getUTCDay() + 6) % 7) + 1;
+      await tx.teacherTimetableSlot.create({ data: { organizationId: organization.id, schoolId: school.id, teacherAssignmentId: assignment.id, academicYearId: yearId, dayOfWeek: weekday, periodNumber: 1, startsAt: "09:00", endsAt: "09:45", subjectName: subject.name, createdBy: ownerId } });
+      await tx.studentAccountLink.create({ data: { organizationId: organization.id, schoolId: school.id, studentId, userId: phase5StudentUserId, linkedBy: ownerId } });
+      return { version, subject, assignment, weekday };
+    });
+    const phase5LinkProbe = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, tx => tx.studentAccountLink.findFirst({ where: { organizationId: organization.id, schoolId: school.id, studentId, userId: phase5StudentUserId, isActive: true } }));
+    if (!phase5LinkProbe) console.log("Phase 5 student-link probe: missing", phase5StudentUserId, studentId);
+    const phase5StudentToken = await issueAccessToken({ sub: phase5StudentUserId, sessionId: phase5StudentSessionId });
+    const phase5ReviewerToken = await issueAccessToken({ sub: phase5ReviewerId, sessionId: phase5ReviewerSessionId });
+    const phase5ParentToken = await issueAccessToken({ sub: parentUserId, sessionId: phase5ParentSessionId });
+    const phase5Date = new Date().toISOString().slice(0, 10);
+    const phase5StudentPath = `${api}/students/me/${organization.id}/${school.id}`;
+    const phase5Timetable = await request(app).get(`${phase5StudentPath}/timetable?date=${phase5Date}`).set("Authorization", `Bearer ${phase5StudentToken}`);
+    if (phase5Timetable.status !== 200 || !phase5Timetable.body.data?.some((slot: { subjectName: string; dayOfWeek: number }) => slot.subjectName === phase5Setup.subject.name && slot.dayOfWeek === phase5Setup.weekday)) console.log("Phase 5 timetable response:", phase5Timetable.status, phase5Timetable.body.error, phase5Timetable.body.data);
+    report("student timetable resolves the assigned curriculum subject on the correct weekday", phase5Timetable.status === 200 && phase5Timetable.body.data?.some((slot: { subjectName: string; dayOfWeek: number }) => slot.subjectName === phase5Setup.subject.name && slot.dayOfWeek === phase5Setup.weekday));
+
+    const phase5Attendance = await request(app).post(`${api}/${organization.id}/${school.id}/attendance/sessions`).set("Authorization", `Bearer ${ownerToken}`).send({ academicYearId: yearId, gradeLevelId: gradeId, sectionName: "A", sessionDate: phase5Date });
+    const phase5AttendanceId = phase5Attendance.body.data?.id as string;
+    const phase5AttendanceOpened = await request(app).post(`${api}/${organization.id}/${school.id}/attendance/sessions/${phase5AttendanceId}/open`).set("Authorization", `Bearer ${ownerToken}`).send({});
+    const phase5AttendanceReplayKey = `p5-replay-${randomUUID()}`;
+    const phase5AttendanceMarks = await request(app).post(`${api}/${organization.id}/${school.id}/attendance/sessions/${phase5AttendanceId}/marks`).set("Authorization", `Bearer ${ownerToken}`).set("Idempotency-Key", phase5AttendanceReplayKey).send({ marks: [{ studentId, status: "PRESENT" }] });
+    const phase5AttendanceReplay = await request(app).post(`${api}/${organization.id}/${school.id}/attendance/sessions/${phase5AttendanceId}/marks`).set("Authorization", `Bearer ${ownerToken}`).set("Idempotency-Key", phase5AttendanceReplayKey).send({ marks: [{ studentId, status: "PRESENT" }] });
+    const phase5AttendanceConflict = await request(app).post(`${api}/${organization.id}/${school.id}/attendance/sessions/${phase5AttendanceId}/marks`).set("Authorization", `Bearer ${ownerToken}`).set("Idempotency-Key", phase5AttendanceReplayKey).send({ marks: [{ studentId, status: "ABSENT" }] });
+    const phase5AttendanceSubmitted = await request(app).post(`${api}/${organization.id}/${school.id}/attendance/sessions/${phase5AttendanceId}/submit`).set("Authorization", `Bearer ${ownerToken}`).send({});
+    const phase5StudentAttendance = await request(app).get(`${phase5StudentPath}/attendance?from=${phase5Date}&to=${phase5Date}`).set("Authorization", `Bearer ${phase5StudentToken}`);
+    report("attendance is idempotent, conflicts on a changed replay, and appears for the same student/date", phase5Attendance.status === 201 && phase5AttendanceOpened.status === 200 && phase5AttendanceMarks.status === 201 && phase5AttendanceReplay.status === 200 && phase5AttendanceConflict.status === 409 && phase5AttendanceSubmitted.status === 200 && phase5StudentAttendance.status === 200 && phase5StudentAttendance.body.data?.some((item: { status: string }) => item.status === "PRESENT"));
+
+    const phase5LessonPlan = await request(app).post(`${api}/curriculum/${organization.id}/${school.id}/versions/${phase5Setup.version.id}/lesson-plans`).set("Authorization", `Bearer ${ownerToken}`).send({ title: "Fractions and equivalent values", gradeLevelId: gradeId, curriculumSubjectId: phase5Setup.subject.id, plannedDate: phase5Date, durationMinutes: 45, status: "PLANNED", objectives: "Represent equivalent fractions" });
+    const phase5Lessons = await request(app).get(`${api}/curriculum/${organization.id}/${school.id}/versions/${phase5Setup.version.id}/lesson-plans?gradeLevelId=${gradeId}`).set("Authorization", `Bearer ${ownerToken}`);
+    report("lesson planning persists the same grade and curriculum subject used by timetable and exams", phase5LessonPlan.status === 201 && phase5Lessons.status === 200 && phase5Lessons.body.data?.some((plan: { id: string; curriculumSubjectId: string }) => plan.id === phase5LessonPlan.body.data?.id && plan.curriculumSubjectId === phase5Setup.subject.id));
+
+    const phase5DueAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+    const phase5Homework = await request(app).post(`${api}/${organization.id}/${school.id}/parents/children/${studentId}/homework`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({ title: "Fractions practice", subjectName: phase5Setup.subject.name, curriculumSubjectId: phase5Setup.subject.id, description: "Submit two equivalent fraction examples.", dueAt: phase5DueAt, publish: false });
+    const homeworkId = phase5Homework.body.data?.id as string;
+    const phase5HomeworkRequest = await request(app).post(`${api}/${organization.id}/${school.id}/parents/homework/${homeworkId}/request-approval`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({});
+    const phase5SelfApproval = await request(app).post(`${api}/${organization.id}/${school.id}/parents/homework/${homeworkId}/approve`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({ decision: "APPROVE" });
+    const phase5HomeworkApproval = await request(app).post(`${api}/${organization.id}/${school.id}/parents/homework/${homeworkId}/approve`).set("Authorization", `Bearer ${ownerToken}`).send({ decision: "APPROVE" });
+    const phase5HomeworkPublish = await request(app).patch(`${api}/${organization.id}/${school.id}/parents/homework/${homeworkId}/publish`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({});
+    const phase5StudentHomework = await request(app).get(`${phase5StudentPath}/homework`).set("Authorization", `Bearer ${phase5StudentToken}`);
+    const phase5Submission = await request(app).post(`${phase5StudentPath}/homework/${homeworkId}/submission`).set("Authorization", `Bearer ${phase5StudentToken}`).send({ answerText: "1/2 equals 2/4." });
+    const submissionId = phase5Submission.body.data?.id as string;
+    const phase5Grade = await request(app).patch(`${api}/${organization.id}/${school.id}/parents/homework/submissions/${submissionId}/grade`).set("Authorization", `Bearer ${ownerToken}`).send({ score: 9, maxScore: 10, teacherFeedback: "Correct equivalent fractions." });
+    if (phase5Homework.status !== 201 || phase5HomeworkRequest.status !== 202 || phase5SelfApproval.status !== 403 || phase5HomeworkApproval.status !== 200 || phase5HomeworkPublish.status !== 200 || phase5StudentHomework.status !== 200 || !phase5StudentHomework.body.data?.some((item: { id: string; curriculumSubjectId: string }) => item.id === homeworkId && item.curriculumSubjectId === phase5Setup.subject.id) || phase5Submission.status !== 201 || phase5Grade.status !== 200) console.log("Phase 5 homework responses:", phase5Homework.status, phase5Homework.body, phase5HomeworkRequest.status, phase5SelfApproval.status, phase5HomeworkApproval.status, phase5HomeworkPublish.status, phase5StudentHomework.status, phase5StudentHomework.body, phase5Submission.status, phase5Submission.body, phase5Grade.status, phase5Grade.body);
+    report("subject-linked homework requires independent approval, reaches the student, and is submitted and graded", phase5Homework.status === 201 && phase5HomeworkRequest.status === 202 && phase5SelfApproval.status === 403 && phase5HomeworkApproval.status === 200 && phase5HomeworkPublish.status === 200 && phase5StudentHomework.status === 200 && phase5StudentHomework.body.data?.some((item: { id: string; curriculumSubjectId: string }) => item.id === homeworkId && item.curriculumSubjectId === phase5Setup.subject.id) && phase5Submission.status === 201 && phase5Grade.status === 200);
+
+    const phase5Exam = await request(app).post(`${api}/${organization.id}/${school.id}/exams`).set("Authorization", `Bearer ${ownerToken}`).send({ academicYearId: yearId, gradeLevelId: gradeId, sectionName: "A", curriculumSubjectId: phase5Setup.subject.id, subjectName: phase5Setup.subject.name, examName: "Fractions assessment", examDate: phase5Date, maxMarks: 100, passMarks: 40 });
+    const examId = phase5Exam.body.data?.id as string;
+    const phase5ExamRoster = await request(app).get(`${api}/${organization.id}/${school.id}/exams/${examId}/roster`).set("Authorization", `Bearer ${ownerToken}`);
+    const phase5Marks = await request(app).put(`${api}/${organization.id}/${school.id}/exams/${examId}/marks`).set("Authorization", `Bearer ${ownerToken}`).send({ marks: [{ studentId, status: "PRESENT", score: 92 }] });
+    const phase5PublishedExam = await request(app).post(`${api}/${organization.id}/${school.id}/exams/${examId}/publish`).set("Authorization", `Bearer ${ownerToken}`).send({});
+    const phase5StudentExams = await request(app).get(`${phase5StudentPath}/exams`).set("Authorization", `Bearer ${phase5StudentToken}`);
+    report("teacher assessment is subject-assignment scoped and the published result appears to the linked student", phase5Exam.status === 201 && phase5ExamRoster.status === 200 && phase5ExamRoster.body.data?.some((row: { studentId: string }) => row.studentId === studentId) && phase5Marks.status === 200 && phase5PublishedExam.status === 200 && phase5StudentExams.status === 200 && phase5StudentExams.body.data?.some((row: { id: string; score: number }) => row.id === examId && row.score === 92));
+
+    const phase5Schema = await request(app).post(`${api}/${organization.id}/${school.id}/report-card-schemas`).set("Authorization", `Bearer ${ownerToken}`).send({ academicYearId: yearId, gradeLevelId: gradeId, boardKey: "CUSTOM", code: `P5-${randomUUID().slice(0, 8)}`, version: 1, subjects: [{ code: "MAT", name: "Mathematics", components: [{ key: "TERM", label: "Term assessment", maxMarks: 100, passMarks: 40 }] }], gradingPolicy: { gradeBands: [{ minimumPercent: 90, grade: "A", gradePoint: 10 }, { minimumPercent: 0, grade: "F", gradePoint: 0 }], passPercent: 40, rankPolicy: "COMPETITION", absencePolicy: "ZERO" } });
+    const schemaId = phase5Schema.body.data?.id as string;
+    const phase5SchemaActivated = await request(app).post(`${api}/${organization.id}/${school.id}/report-card-schemas/${schemaId}/activate`).set("Authorization", `Bearer ${ownerToken}`).send({});
+    const phase5EligibleExams = await request(app).get(`${api}/${organization.id}/${school.id}/report-card-schemas/${schemaId}/eligible-exams`).set("Authorization", `Bearer ${ownerToken}`);
+    const phase5Aggregation = await request(app).post(`${api}/${organization.id}/${school.id}/report-cards/aggregate`).set("Authorization", `Bearer ${ownerToken}`).send({ schemaVersionId: schemaId, termLabel: "Term 1", sectionName: "A", mappings: [{ examId, subjectCode: "MAT", componentKey: "TERM" }] });
+    const reportCardId = phase5Aggregation.body.data?.reportCards?.[0]?.id as string;
+    const phase5ReportRequest = await request(app).post(`${api}/${organization.id}/${school.id}/report-cards/${reportCardId}/request-approval`).set("Authorization", `Bearer ${ownerToken}`).send({});
+    const phase5ReportApproval = await request(app).post(`${api}/${organization.id}/${school.id}/report-cards/${reportCardId}/approve`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({ decision: "APPROVE" });
+    const phase5ReportPublish = await request(app).post(`${api}/${organization.id}/${school.id}/report-cards/${reportCardId}/publish-versioned`).set("Authorization", `Bearer ${ownerToken}`).send({});
+    const phase5StudentReports = await request(app).get(`${phase5StudentPath}/report-cards`).set("Authorization", `Bearer ${phase5StudentToken}`);
+    const phase5ParentReports = await request(app).get(`${api}/parents/${organization.id}/${school.id}/portal/children/${studentId}/report-cards`).set("Authorization", `Bearer ${phase5ParentToken}`);
+    report("published exam aggregation applies schema policy, requires independent approval, creates a private PDF and reaches student and parent", phase5Schema.status === 201 && phase5SchemaActivated.status === 200 && phase5EligibleExams.status === 200 && phase5EligibleExams.body.data?.some((row: { id: string }) => row.id === examId) && phase5Aggregation.status === 201 && phase5Aggregation.body.data?.count === 1 && phase5ReportRequest.status === 202 && phase5ReportApproval.status === 200 && phase5ReportPublish.status === 200 && phase5ReportPublish.body.data?.artifact?.sizeBytes && phase5StudentReports.status === 200 && phase5StudentReports.body.data?.some((row: { id: string }) => row.id === reportCardId) && phase5ParentReports.status === 200 && phase5ParentReports.body.data?.some((row: { id: string }) => row.id === reportCardId));
+
+    const phase5Snapshot = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, async tx => ({ notifications: await tx.parentNotification.count({ where: { organizationId: organization.id, schoolId: school.id, studentId, category: "REPORT_CARD" } }), audit: await tx.reportCardApprovalEvent.findMany({ where: { organizationId: organization.id, schoolId: school.id, reportCardId }, select: { action: true } }) }));
+    report("report publication records the consent-aware parent inbox notification and independent approval audit", phase5Snapshot.notifications > 0 && phase5Snapshot.audit.some(event => event.action === "APPROVE") && phase5Snapshot.audit.some(event => event.action === "PUBLISHED"));
+    console.log("P594 Phase 5 restricted-role academic delivery acceptance: PASS");
+  }
+
   if (process.env.RUN_PHASE4_ACCEPTANCE === "true") {
     const sourceEnrollment = enrollmentAndFamily.enrollments.find(row => row.status === "ENROLLED");
     const nextYear = await request(app).post(`${schoolPath}/academic-years`).set("Authorization", `Bearer ${ownerToken}`).send({ name: "2027–28", code: "2027-28", startsOn: "2027-04-01", endsOn: "2028-03-31", makeCurrent: false });
@@ -296,8 +412,8 @@ try {
   console.log("P592 Phase 3 restricted-role admission-to-enrollment acceptance: PASS");
 } finally {
   globalThis.fetch = originalFetch;
-  await prisma.userSession.deleteMany({ where: { id: { in: [ownerSessionId, deniedSessionId, parentSessionId, studentSessionId] } } }).catch(() => undefined);
-  await prisma.user.deleteMany({ where: { id: { in: [ownerId, deniedUserId, ...(parentUserId ? [parentUserId] : []), ...(studentUserId ? [studentUserId] : [])] } } }).catch(() => undefined);
+  await prisma.userSession.deleteMany({ where: { id: { in: [ownerSessionId, deniedSessionId, parentSessionId, studentSessionId, ...phase5SessionIds] } } }).catch(() => undefined);
+  await prisma.user.deleteMany({ where: { id: { in: [ownerId, deniedUserId, ...(parentUserId ? [parentUserId] : []), ...(studentUserId ? [studentUserId] : []), ...phase5UserIds] } } }).catch(() => undefined);
   await prisma.$disconnect();
   await new Promise<void>(resolve => objectServer.close(() => resolve()));
 }
