@@ -1890,6 +1890,56 @@ model SchoolFeeReceiptCounter {
   @@unique([organizationId, schoolId])
 }
 
+// P595 — hosted school-fee payment links and immutable provider event receipts.
+model SchoolFeeGatewayCheckout {
+  id                  String   @id @default(cuid())
+  organizationId      String
+  schoolId            String
+  studentId           String
+  chargeId            String
+  invoiceId           String?
+  provider            String   @default("RAZORPAY")
+  referenceId         String
+  idempotencyKey      String
+  amount              Decimal  @db.Decimal(12, 2)
+  currency            String   @db.VarChar(3)
+  providerPaymentLinkId String? @unique
+  providerPaymentId   String?  @unique
+  checkoutUrl         String?
+  status              String   @default("CREATING") @db.VarChar(32)
+  expiresAt           DateTime?
+  paidAt              DateTime?
+  createdBy           String
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@unique([schoolId, idempotencyKey])
+  @@unique([organizationId, schoolId, referenceId])
+  @@unique([id, organizationId, schoolId])
+  @@index([organizationId, schoolId, studentId, createdAt])
+  @@index([organizationId, schoolId, chargeId, status])
+}
+
+model SchoolFeeGatewayWebhookEvent {
+  id                  String   @id @default(cuid())
+  organizationId      String
+  schoolId            String
+  checkoutId          String?
+  provider            String   @default("RAZORPAY")
+  providerEventId     String
+  eventType           String   @db.VarChar(100)
+  payloadHash         String   @db.VarChar(64)
+  processingStatus    String   @default("RECEIVED") @db.VarChar(24)
+  lastErrorCode       String?  @db.VarChar(80)
+  receivedAt          DateTime @default(now())
+  processedAt         DateTime?
+
+  @@unique([provider, providerEventId])
+  @@unique([id, organizationId, schoolId])
+  @@index([organizationId, schoolId, processingStatus, receivedAt])
+  @@index([checkoutId])
+}
+
 
 model SchoolFeeReceipt {
   id String @id @default(cuid())

@@ -16,7 +16,7 @@ pass('Payment method/reference/date available',()=>assert.ok(block.includes('met
 pass('Formal receipt snapshot included',()=>assert.ok(block.includes('feeReceipt:{select:{id:true,receiptNumber:true,invoiceNumber:true,amount:true,currency:true')));
 pass('Receipt payment reference and issue time included',()=>assert.ok(block.includes('paymentReference:true,paidAt:true,allocationSnapshot:true,schoolSnapshot:true,issuedAt:true')));
 pass('Installment payment allocations included',()=>assert.ok(block.includes('installmentAllocations:{select:{amount:true,installment:{select:{id:true,sequence:true,dueAt:true}}}}')));
-pass('Fee result remains bounded',()=>assert.ok(block.includes('take:100')));
+pass('Fee history uses bounded cursor pagination',()=>assert.ok(block.includes('take:page.data.limit+1')&&block.includes('nextCursor:hasMore?data.at(-1)?.id||null:null')));
 pass('Parent app Fee type has installment schedule',()=>assert.ok(app.includes('installmentSchedule?:{id:string;status:string;totalAmount:string|number;installmentCount:number;intervalMonths:number;installments:')));
 pass('Parent app Fee payment type supports formal receipt',()=>assert.ok(app.includes('feeReceipt?:{id:string;receiptNumber:string;invoiceNumber?:string|null')));
 pass('Parent app payment type supports allocations',()=>assert.ok(app.includes('installmentAllocations?:{amount:string|number;installment:{id:string;sequence:number;dueAt:string}}[]')));
@@ -29,6 +29,7 @@ pass('Missing formal receipt state shown',()=>assert.ok(app.includes('Formal rec
 pass('Payment allocation details rendered',()=>assert.ok(app.includes('payment.installmentAllocations?.length')));
 pass('Parent refund request action preserved',()=>assert.ok(app.includes('Request refund')));
 pass('Parent finance summary remains integrated',()=>assert.ok(app.includes('<ParentFinanceSummary fees={fees}/>')));
-pass('Parent finance summary remains read-only re payment initiation',()=>assert.ok(summary.includes('payment gateway availability is not confirmed')));
-pass('No gateway payment initiation added to parent app',()=>assert.ok(!app.includes('initiatePayment')&&!app.includes('createPaymentIntent')));
+pass('Parent checkout requires an idempotency key and active consent',()=>assert.ok(route.includes('fees/:chargeId/checkout')&&route.includes("parentScope(userId,organizationId,schoolId,'parent.fees.read')")&&route.includes("String(req.get('idempotency-key')||'').trim()")));
+pass('Razorpay hosted link is opened by Parent app',()=>assert.ok(app.includes('/fees/${fee.id}/checkout')&&app.includes('Linking.openURL')));
+pass('Parent fee history supports pagination',()=>assert.ok(app.includes('loadMoreFees')&&app.includes('feesHasMore')));
 console.log(`P519 verifier complete: ${n}/${n} PASS`);

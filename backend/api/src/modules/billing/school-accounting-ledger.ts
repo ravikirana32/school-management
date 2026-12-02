@@ -59,12 +59,12 @@ export async function postSchoolJournal(tx: Prisma.TransactionClient, args: {
   const creditTotal = normalized.reduce((sum, line) => sum + line.credit, 0);
   if (debitTotal <= 0 || debitTotal !== creditTotal) throw new Error("ACCOUNTING_JOURNAL_NOT_BALANCED");
 
-  await tx.$queryRawUnsafe("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", `${organizationId}:${schoolId}:journal:${args.sourceType}:${args.sourceId}`);
+  await tx.$queryRawUnsafe("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))::text", `${organizationId}:${schoolId}:journal:${args.sourceType}:${args.sourceId}`);
   const existing = await tx.accountingJournalEntry.findFirst({ where: { organizationId, schoolId, sourceType: args.sourceType, sourceId: args.sourceId }, include: { lines: true } });
   if (existing) return existing;
 
   const { period } = await ensureSchoolAccountingSetup(tx, { organizationId, schoolId }, args.postingDate);
-  await tx.$queryRawUnsafe("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", `${organizationId}:${schoolId}:accounting-period:${period.id}`);
+  await tx.$queryRawUnsafe("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))::text", `${organizationId}:${schoolId}:accounting-period:${period.id}`);
   const lockedPeriod = await tx.accountingPeriod.findFirst({ where: { id: period.id, organizationId, schoolId } });
   if (!lockedPeriod || lockedPeriod.status !== "OPEN") throw new Error("ACCOUNTING_PERIOD_CLOSED");
   const accounts = await tx.accountingAccount.findMany({
@@ -80,7 +80,6 @@ export async function postSchoolJournal(tx: Prisma.TransactionClient, args: {
       sourceType: args.sourceType, sourceId: args.sourceId, postingDate: args.postingDate,
       currency: args.currency, description: args.description, status: "POSTED", createdBy: args.actorUserId,
       lines: { create: normalized.map(line => ({
-        organizationId, schoolId,
         account: { connect: { id_organizationId_schoolId: { id: byCode.get(line.accountCode)!, organizationId, schoolId } } },
         lineNumber: line.lineNumber, debit: fromMinorUnits(line.debit), credit: fromMinorUnits(line.credit), memo: line.memo ?? null,
       })) },

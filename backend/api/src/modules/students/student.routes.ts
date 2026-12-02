@@ -71,6 +71,22 @@ async function linkedStudentContext(userId:string,organizationId:string,schoolId
   return student&&school?student:null;
  });
 }
+// P595 — student self-service financial history is restricted to the active account link.
+studentRouter.get('/students/me/:organizationId/:schoolId/fees',asyncRoute(async(req,res)=>{
+ const userId=req.auth!.userId,organizationId=String(req.params.organizationId),schoolId=String(req.params.schoolId);
+ const parsed=z.object({limit:z.coerce.number().int().min(1).max(50).default(20),cursor:z.string().trim().min(1).max(100).optional()}).safeParse(req.query);
+ if(!parsed.success)return res.status(400).json({error:'Invalid fee-history pagination'});
+ const student=await linkedStudentContext(userId,organizationId,schoolId);if(!student)return res.status(403).json({error:'Active student account link required'});
+ const result=await withTenantContext(prisma,{organizationId,schoolId,userId},async tx=>{
+  const where={organizationId,schoolId,studentId:student.id,status:{in:['PUBLISHED','PARTIALLY_PAID','OVERDUE','PAID']}};
+  if(parsed.data.cursor&&!await tx.studentFeeCharge.findFirst({where:{...where,id:parsed.data.cursor},select:{id:true}}))return {invalidCursor:true as const};
+  const rows=await tx.studentFeeCharge.findMany({where,include:{invoice:{include:{lines:{orderBy:{lineNumber:'asc'}}}},concessions:{where:{status:'APPROVED'},select:{id:true,type:true,value:true,calculatedAmount:true,reason:true,createdAt:true}},installmentSchedule:{include:{installments:{orderBy:{sequence:'asc'}}}},payments:{where:{status:{in:['RECORDED','PARTIALLY_REFUNDED']}},include:{feeReceipt:true,installmentAllocations:{include:{installment:{select:{sequence:true,dueAt:true}}}}},orderBy:{paidAt:'desc'},take:50}},orderBy:[{createdAt:'desc'},{id:'desc'}],take:parsed.data.limit+1,...(parsed.data.cursor?{cursor:{id:parsed.data.cursor},skip:1}:{})});
+  const hasMore=rows.length>parsed.data.limit;const data=rows.slice(0,parsed.data.limit);
+  return {data,nextCursor:hasMore?data.at(-1)?.id||null:null,hasMore};
+ });
+ if('invalidCursor' in result)return res.status(400).json({error:'Fee-history cursor is outside the active student account scope'});
+ return res.json(result);
+}));
 studentRouter.get('/students/me/:organizationId/:schoolId/attendance',asyncRoute(async(req,res)=>{
  const userId=req.auth!.userId,organizationId=String(req.params.organizationId),schoolId=String(req.params.schoolId);const parsed=plannerRange.safeParse(req.query);if(!parsed.success)return res.status(400).json({error:"Invalid attendance date range",details:parsed.error.flatten()});
  const student=await linkedStudentContext(userId,organizationId,schoolId);if(!student)return res.status(403).json({error:"Active student account link required"});

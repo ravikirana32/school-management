@@ -27,6 +27,7 @@ import { studentRouter } from "./modules/students/student.routes.js";
 import { curriculumRouter } from "./modules/curriculum/curriculum.routes.js";
 import { schoolConfigRouter } from "./modules/schools/school-config.routes.js";
 import { billingRouter } from "./modules/billing/billing.routes.js";
+import { razorpaySchoolFeeWebhookRouter } from "./modules/billing/razorpay-school-fee-webhook.routes.js";
 import { organizationRouter } from "./modules/organizations/organization.routes.js";
 import { platformRouter, tenantPublicRouter } from "./modules/platform/platform.routes.js";
 import { resolveTenantDomain } from "./modules/platform/tenant-domain.middleware.js";
@@ -102,6 +103,8 @@ app.get('/api/v1', (_req: Request, res: Response) => {
 // Intentional public endpoints: privacy-minimized/rate-limited report-card verification and public tenant discovery.
 app.use("/api/v1/public", reportCardVerificationRouter);
 app.use("/api/v1/public", tenantPublicRouter);
+// Signed provider callbacks must precede routers mounted broadly at /api/v1.
+app.use("/api/v1/webhooks/razorpay-school-fees", razorpaySchoolFeeWebhookRouter);
 // Public admissions routes must precede tenant routers that install router-wide
 // authentication middleware, even when those routers do not own this path.
 app.use("/api/v1", admissionPublicRouter);

@@ -191,6 +191,8 @@ This is a dependency-aware sequence, not a commitment to rewrite each module. Ke
 
 ### Phase 6 — Fees, payments and accounting
 
+**Progress (2026-12-02): APPLICATION COMPLETE.** P595 added the Razorpay hosted fee checkout and signed, idempotent payment-link webhook; extended Parent and Student fee/receipt history; and accepted the issue-invoice → checkout → payment → balanced journal/receipt journey against a disposable PostgreSQL database using a restricted `NOBYPASSRLS` role. Existing refund approval and externally evidenced settlement/reversal remain the manual finance control. API and Parent/Student Mobile typechecks, Razorpay adapter tests, Prisma validation, and the P519 finance verifier passed. See `docs/phases/P595/P595-STATUS.md` for evidence and explicit boundaries. A real Razorpay sandbox transaction and physical-device app-switch check still require configured Razorpay test credentials; automated provider refunds are not implemented.
+
 **Scope:** fee configuration → student charge/installment/concession → invoice/payment → allocation/receipt → journal/reconciliation → refund/reversal → Parent status. Keep SaaS subscription billing as its own clearly bounded stream.  
 **Roles/apps:** Finance Officer, School Admin, Parent; Platform Admin for SaaS billing.  
 **Exit:** exact amounts and balances reconcile, provider callbacks are verified/idempotent, financial corrections are auditable and reports tie back to transactions.

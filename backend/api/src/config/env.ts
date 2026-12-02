@@ -25,6 +25,8 @@ const secretFileMappings: Record<string, string> = {
   NOTIFICATION_SUPPRESSION_HASH_SECRET: "NOTIFICATION_SUPPRESSION_HASH_SECRET_FILE",
   NOTIFICATION_SUPPRESSION_HASH_CURRENT_SECRET: "NOTIFICATION_SUPPRESSION_HASH_CURRENT_SECRET_FILE",
   NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_SECRET: "NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_SECRET_FILE",
+  RAZORPAY_KEY_SECRET: "RAZORPAY_KEY_SECRET_FILE",
+  RAZORPAY_WEBHOOK_SECRET: "RAZORPAY_WEBHOOK_SECRET_FILE",
   S3_ACCESS_KEY_ID: "S3_ACCESS_KEY_ID_FILE",
   S3_SECRET_ACCESS_KEY: "S3_SECRET_ACCESS_KEY_FILE",
 };
@@ -76,6 +78,9 @@ const schema = z.object({
   NOTIFICATION_SUPPRESSION_HASH_CURRENT_VERSION: z.string().regex(/^[a-zA-Z0-9_-]{1,20}$/).default("v1"),
   NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_SECRET: z.string().min(32).optional(),
   NOTIFICATION_SUPPRESSION_HASH_PREVIOUS_VERSION: z.string().regex(/^[a-zA-Z0-9_-]{1,20}$/).optional(),
+  RAZORPAY_KEY_ID: z.string().trim().min(8).optional(),
+  RAZORPAY_KEY_SECRET: z.string().min(16).optional(),
+  RAZORPAY_WEBHOOK_SECRET: z.string().min(16).optional(),
   REPORT_CARD_VERIFY_BASE_URL: z.string().url().optional(),
   DOCUMENT_SCANNER_PROVIDER_URL: z.string().url().optional(),
   DOCUMENT_SCANNER_PROVIDER_TOKEN: z.string().optional(),
@@ -130,6 +135,10 @@ const productionSchema = schema.superRefine((value, context) => {
   ];
   for (const [name, fields] of providerPairs) {
     if (fields.some(Boolean) && !fields.every(Boolean)) context.addIssue({ code: "custom", path: [name], message: `${name} endpoint, token and required sender fields must be configured together.` });
+  }
+  const razorpayConfigured = [value.RAZORPAY_KEY_ID, value.RAZORPAY_KEY_SECRET, value.RAZORPAY_WEBHOOK_SECRET].filter(Boolean).length;
+  if (razorpayConfigured !== 0 && razorpayConfigured !== 3) {
+    context.addIssue({ code: "custom", path: ["RAZORPAY_KEY_ID"], message: "Configure Razorpay key ID, API secret and webhook secret together, or leave all three unset." });
   }
 });
 const parsed = productionSchema.safeParse(process.env);

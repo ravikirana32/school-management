@@ -68,6 +68,11 @@ process.env.DATABASE_URL = databaseUrl;
 process.env.JWT_ACCESS_SECRET = randomUUID() + randomUUID();
 process.env.MFA_ENABLED = "false";
 process.env.NODE_ENV = "test";
+if (process.env.RUN_PHASE6_ACCEPTANCE === "true") {
+  process.env.RAZORPAY_KEY_ID = "rzp_test_phase6_key";
+  process.env.RAZORPAY_KEY_SECRET = "phase6-razorpay-test-secret";
+  process.env.RAZORPAY_WEBHOOK_SECRET = "phase6-razorpay-webhook-test-secret";
+}
 process.env.PARENT_EMAIL_PROVIDER_URL = "https://mail.example.invalid/send";
 process.env.PARENT_EMAIL_PROVIDER_TOKEN = "phase3-acceptance-provider-token";
 process.env.PARENT_EMAIL_FROM = "noreply@example.invalid";
@@ -80,7 +85,7 @@ process.env.S3_ACCESS_KEY_ID = "phase3-access-key";
 process.env.S3_SECRET_ACCESS_KEY = "phase3-secret-key-for-local-test";
 process.env.S3_FORCE_PATH_STYLE = "true";
 
-const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumRouter }, { assessmentRouter }, { attendanceRouter }, { reportCardRouter }, { teacherTimetableRouter }, { admissionRouter }, { admissionPublicRouter }, { documentScanRouter }, { parentRouter }, { studentRouter }, { decryptInvitationPayload }, { issueAccessToken }, { withTenantContext }, { hasSchoolPermission }] = await Promise.all([
+const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumRouter }, { assessmentRouter }, { attendanceRouter }, { reportCardRouter }, { teacherTimetableRouter }, { admissionRouter }, { admissionPublicRouter }, { documentScanRouter }, { razorpaySchoolFeeWebhookRouter }, { parentRouter }, { studentRouter }, { decryptInvitationPayload }, { issueAccessToken }, { withTenantContext }, { hasSchoolPermission }] = await Promise.all([
   import("../../src/lib/prisma.js"),
   import("../../src/modules/organizations/organization.routes.js"),
   import("../../src/modules/schools/school-config.routes.js"),
@@ -92,6 +97,7 @@ const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumR
   import("../../src/modules/admissions/admission.routes.js"),
   import("../../src/modules/admissions/admission.public.routes.js"),
   import("../../src/modules/documents/document.routes.js"),
+  import("../../src/modules/billing/razorpay-school-fee-webhook.routes.js"),
   import("../../src/modules/parents/parent.routes.js"),
   import("../../src/modules/students/student.routes.js"),
   import("../../src/modules/parents/parent-invitations.js"),
@@ -118,6 +124,7 @@ const app = express();
 app.use(express.json({ verify: (req, _res, buffer) => { (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer); } }));
 app.use("/api/v1", admissionPublicRouter);
 app.use("/api/v1", documentScanRouter);
+app.use("/api/v1/webhooks/razorpay-school-fees", razorpaySchoolFeeWebhookRouter);
 app.use("/api/v1", parentRouter);
 app.use("/api/v1/organizations", organizationRouter);
 app.use("/api/v1/schools", schoolConfigRouter);
@@ -136,8 +143,15 @@ const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
 app.use(errorHandler);
 const ownerToken = await issueAccessToken({ sub: ownerId, sessionId: ownerSessionId });
 let deliveredCode = "";
+let fakeRazorpayPaymentLinkId = "";
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (_input, init) => {
+  const url = String(_input);
+  if (url.endsWith("/payment_links")) {
+    const body = JSON.parse(String(init?.body)) as { amount: number; currency: string; reference_id: string };
+    fakeRazorpayPaymentLinkId = `plink_${randomUUID().replaceAll("-", "")}`;
+    return new Response(JSON.stringify({ id: fakeRazorpayPaymentLinkId, short_url: "https://rzp.io/i/p595", amount: body.amount, amount_paid: 0, currency: body.currency, reference_id: body.reference_id, status: "created" }), { status: 200, headers: { "content-type": "application/json" } });
+  }
   const payload = JSON.parse(String(init?.body)) as { variables?: { verificationCode?: string } };
   deliveredCode = payload.variables?.verificationCode || "";
   return new Response(null, { status: 202 });
@@ -359,6 +373,47 @@ try {
     const phase5Snapshot = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, async tx => ({ notifications: await tx.parentNotification.count({ where: { organizationId: organization.id, schoolId: school.id, studentId, category: "REPORT_CARD" } }), audit: await tx.reportCardApprovalEvent.findMany({ where: { organizationId: organization.id, schoolId: school.id, reportCardId }, select: { action: true } }) }));
     report("report publication records the consent-aware parent inbox notification and independent approval audit", phase5Snapshot.notifications > 0 && phase5Snapshot.audit.some(event => event.action === "APPROVE") && phase5Snapshot.audit.some(event => event.action === "PUBLISHED"));
     console.log("P594 Phase 5 restricted-role academic delivery acceptance: PASS");
+
+    if (process.env.RUN_PHASE6_ACCEPTANCE === "true") {
+      const financeBase = `${api}/${organization.id}/${school.id}/parents`;
+      const phase6Charge = await request(app).post(`${financeBase}/children/${studentId}/fees`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({ chargeCode: `P595-${randomUUID().slice(0, 8)}`, title: "Phase 6 term fee", category: "TUITION", currency: "INR", amount: 1234.56, dueAt: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10) });
+      const phase6ChargeId = phase6Charge.body.data?.id as string;
+      const phase6Submit = await request(app).post(`${financeBase}/fees/${phase6ChargeId}/submit-approval`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({});
+      const phase6Approval = await request(app).post(`${financeBase}/fees/${phase6ChargeId}/approval-decision`).set("Authorization", `Bearer ${ownerToken}`).send({ decision: "APPROVE" });
+      const phase6Publish = await request(app).patch(`${financeBase}/fees/${phase6ChargeId}/publish`).set("Authorization", `Bearer ${ownerToken}`).send({});
+      const phase6InvoiceDraft = await request(app).post(`${financeBase}/fees/charges/${phase6ChargeId}/invoice`).set("Authorization", `Bearer ${ownerToken}`).send({});
+      const phase6InvoiceId = phase6InvoiceDraft.body.data?.id as string;
+      const phase6InvoiceIssue = await request(app).patch(`${financeBase}/fees/invoices/${phase6InvoiceId}/issue`).set("Authorization", `Bearer ${ownerToken}`).send({});
+      if (phase6Charge.status !== 201 || phase6Submit.status !== 200 || phase6Approval.status !== 200 || phase6Publish.status !== 200 || phase6InvoiceDraft.status !== 201 || phase6InvoiceIssue.status !== 200) console.log("Phase 6 charge/invoice responses:", ...[phase6Charge, phase6Submit, phase6Approval, phase6Publish, phase6InvoiceDraft, phase6InvoiceIssue].map(response => ({ status: response.status, body: response.body })));
+      report("finance approval publishes a fee, posts its charge journal and issues the student invoice", phase6Charge.status === 201 && phase6Submit.status === 200 && phase6Approval.status === 200 && phase6Publish.status === 200 && phase6InvoiceDraft.status === 201 && phase6InvoiceIssue.status === 200);
+
+      const checkoutPath = `${api}/parents/${organization.id}/${school.id}/portal/children/${studentId}/fees/${phase6ChargeId}/checkout`;
+      const checkoutKey = `p595-checkout-${randomUUID()}`;
+      const phase6Checkout = await request(app).post(checkoutPath).set("Authorization", `Bearer ${phase5ParentToken}`).set("Idempotency-Key", checkoutKey).send({});
+      const phase6CheckoutReplay = await request(app).post(checkoutPath).set("Authorization", `Bearer ${phase5ParentToken}`).set("Idempotency-Key", checkoutKey).send({});
+      const checkoutId = phase6Checkout.body.data?.id as string;
+      const linkUrl = new URL(String(phase6Checkout.body.data?.url || "https://invalid.example"));
+      const checkoutRow = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, tx => tx.schoolFeeGatewayCheckout.findFirst({ where: { id: checkoutId, organizationId: organization.id, schoolId: school.id } }));
+      report("parent receives a hosted Razorpay link for the invoice balance and a retry reuses the same idempotent checkout", phase6Checkout.status === 201 && phase6CheckoutReplay.status === 200 && phase6CheckoutReplay.body.data?.id === checkoutId && checkoutRow?.providerPaymentLinkId === fakeRazorpayPaymentLinkId && linkUrl.hostname === "rzp.io");
+
+      const paymentId = `pay_${randomUUID().replaceAll("-", "")}`;
+      const paidAt = Math.floor(Date.now() / 1000);
+      const eventBody = Buffer.from(JSON.stringify({ event: "payment_link.paid", payload: { payment_link: { entity: { id: fakeRazorpayPaymentLinkId, status: "paid", amount: 123456, amount_paid: 123456, currency: "INR", payments: [{ id: paymentId, amount: 123456, currency: "INR", created_at: paidAt }] } } } }));
+      const webhookSignature = createHmac("sha256", "phase6-razorpay-webhook-test-secret").update(eventBody).digest("hex");
+      const webhookPath = `${api}/webhooks/razorpay-school-fees/`;
+      const forgedWebhook = await request(app).post(webhookPath).set("X-Razorpay-Event-Id", `evt_${randomUUID()}`).set("X-Razorpay-Signature", "0".repeat(64)).set("Content-Type", "application/json").send(eventBody.toString("utf8"));
+      const eventId = `evt_${randomUUID().replaceAll("-", "")}`;
+      const phase6Webhook = await request(app).post(webhookPath).set("X-Razorpay-Event-Id", eventId).set("X-Razorpay-Signature", webhookSignature).set("Content-Type", "application/json").send(eventBody.toString("utf8"));
+      const phase6WebhookReplay = await request(app).post(webhookPath).set("X-Razorpay-Event-Id", eventId).set("X-Razorpay-Signature", webhookSignature).set("Content-Type", "application/json").send(eventBody.toString("utf8"));
+      const phase6ParentFees = await request(app).get(`${api}/parents/${organization.id}/${school.id}/portal/children/${studentId}/fees?limit=20`).set("Authorization", `Bearer ${phase5ParentToken}`);
+      const phase6StudentFees = await request(app).get(`${api}/students/me/${organization.id}/${school.id}/fees?limit=20`).set("Authorization", `Bearer ${phase5StudentToken}`);
+      const phase6PaidFee = phase6ParentFees.body.data?.find((fee: { id: string }) => fee.id === phase6ChargeId);
+      const phase6StudentPaidFee = phase6StudentFees.body.data?.find((fee: { id: string }) => fee.id === phase6ChargeId);
+      const phase6Ledger = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, async tx => ({ charge: await tx.studentFeeCharge.findFirst({ where: { id: phase6ChargeId }, select: { amountPaid: true, status: true } }), invoice: await tx.schoolFeeInvoice.findFirst({ where: { id: phase6InvoiceId }, select: { amountDue: true, status: true } }), payment: await tx.studentFeePayment.findFirst({ where: { reference: `RAZORPAY:${paymentId}`, organizationId: organization.id, schoolId: school.id }, include: { feeReceipt: true } }), gatewayJournal: await tx.accountingJournalEntry.findFirst({ where: { organizationId: organization.id, schoolId: school.id, sourceType: "FEE_PAYMENT", sourceId: (await tx.studentFeePayment.findFirst({ where: { reference: `RAZORPAY:${paymentId}`, organizationId: organization.id, schoolId: school.id }, select: { id: true } }))?.id }, include: { lines: true } }), event: await tx.schoolFeeGatewayWebhookEvent.findFirst({ where: { providerEventId: eventId }, select: { processingStatus: true, lastErrorCode: true } }) }));
+      const journalBalanced = phase6Ledger.gatewayJournal && phase6Ledger.gatewayJournal.lines.reduce((sum, line) => sum + Math.round(Number(line.debit) * 100), 0) === phase6Ledger.gatewayJournal.lines.reduce((sum, line) => sum + Math.round(Number(line.credit) * 100), 0);
+      report("signed payment callback is forgery-resistant, idempotent, posts a balanced journal, updates invoice/charge, and issues receipts to Parent and Student", forgedWebhook.status === 401 && phase6Webhook.status === 200 && phase6WebhookReplay.status === 200 && phase6WebhookReplay.body.duplicate === true && Number(phase6Ledger.charge?.amountPaid) === 1234.56 && phase6Ledger.charge?.status === "PAID" && Number(phase6Ledger.invoice?.amountDue) === 0 && phase6Ledger.invoice?.status === "PAID" && phase6Ledger.payment?.feeReceipt?.receiptNumber && phase6PaidFee?.payments?.some((payment: { reference: string; feeReceipt?: { receiptNumber: string } }) => payment.reference === `RAZORPAY:${paymentId}` && Boolean(payment.feeReceipt?.receiptNumber)) && phase6StudentFees.status === 200 && phase6StudentPaidFee?.payments?.some((payment: { reference: string; feeReceipt?: { receiptNumber: string } }) => payment.reference === `RAZORPAY:${paymentId}` && Boolean(payment.feeReceipt?.receiptNumber)) && journalBalanced && phase6Ledger.event?.processingStatus === "PROCESSED");
+      console.log("P595 Phase 6 restricted-role Razorpay fee acceptance: PASS");
+    }
   }
 
   if (process.env.RUN_PHASE4_ACCEPTANCE === "true") {
