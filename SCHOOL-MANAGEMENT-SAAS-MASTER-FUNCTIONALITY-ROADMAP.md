@@ -203,6 +203,8 @@ This is a dependency-aware sequence, not a commitment to rewrite each module. Ke
 **Roles/apps:** HR Manager, Staff, Principal, Finance; School Admin and Staff Mobile.  
 **Exit:** membership scopes, approvals, period close, sensitive field access and payroll totals are tested; actual disbursement is explicitly separate unless a real provider is accepted.
 
+**Implementation status (2026-12-02):** Core Phase 7 workflows are implemented and passed the P598 restricted-role acceptance journey on the disposable local PostgreSQL runtime. Evidence and boundaries are recorded in [P598 status](docs/phases/P598/P598-STATUS.md). Statutory payroll rules and live bank disbursement remain outside this application acceptance; obtain qualified jurisdiction-specific payroll review before production use.
+
 ### Phase 8 — Specialist school operations (one module per feature phase)
 
 **Scope:** audit and complete Library, Transport/Driver, Hostel, Health, and Canteen independently; then decide whether school-wide procurement/inventory/assets/facilities, LMS, discipline, grievance/surveys and visitor management are in scope.  

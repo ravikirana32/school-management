@@ -63,6 +63,7 @@
     "accept:p593:live": "pnpm --dir backend/api accept:p593:live",
     "accept:p594:live": "pnpm --dir backend/api accept:p594:live",
     "accept:p595:live": "pnpm --dir backend/api accept:p595:live",
+    "accept:p598:live": "pnpm --dir backend/api accept:p598:live",
     "verify:p71": "node scripts/verify-p71-runtime-readiness.mjs",
     "verify:p72": "node scripts/verify-p72-payment-webhook-integrity.mjs",
     "verify:p73": "node scripts/verify-p73-student-lifecycle.mjs",

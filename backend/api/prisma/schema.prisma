@@ -3850,6 +3850,8 @@ model PayrollRun {
   approvedAt DateTime?
   paidBy String?
   paidAt DateTime?
+  paymentReference String? @db.VarChar(120)
+  settlementNote String? @db.VarChar(1000)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   items PayrollRunItem[]
@@ -3868,6 +3870,9 @@ model PayrollRunItem {
   earnings Decimal @db.Decimal(12,2)
   deductions Decimal @db.Decimal(12,2)
   netPay Decimal @db.Decimal(12,2)
+  periodWorkingDays Int @default(0)
+  paidDays Int @default(0)
+  unpaidLeaveDays Int @default(0)
   componentsSnapshot Json @default("[]")
   paymentReference String?
   paidAt DateTime?
@@ -3927,6 +3932,7 @@ model HRLeaveRequest {
  organizationId String
  schoolId String
  staffMemberId String
+ requestedBy String?
  leaveType String
  startDate DateTime @db.Date
  endDate DateTime @db.Date

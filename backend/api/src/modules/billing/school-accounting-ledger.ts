@@ -7,6 +7,9 @@ const DEFAULT_ACCOUNTS = [
   { accountCode: "1100", name: "Accounts Receivable", accountType: "ASSET", normalBalance: "DEBIT" },
   { accountCode: "1110", name: "Cash / Bank Clearing", accountType: "ASSET", normalBalance: "DEBIT" },
   { accountCode: "4000", name: "School Fee Revenue", accountType: "REVENUE", normalBalance: "CREDIT" },
+  { accountCode: "5000", name: "Salaries and Wages Expense", accountType: "EXPENSE", normalBalance: "DEBIT" },
+  { accountCode: "2100", name: "Net Payroll Payable", accountType: "LIABILITY", normalBalance: "CREDIT" },
+  { accountCode: "2110", name: "Payroll Deductions Payable", accountType: "LIABILITY", normalBalance: "CREDIT" },
   { accountCode: "3000", name: "Opening Balance Equity", accountType: "EQUITY", normalBalance: "CREDIT" },
 ] as const;
 

@@ -85,7 +85,7 @@ process.env.S3_ACCESS_KEY_ID = "phase3-access-key";
 process.env.S3_SECRET_ACCESS_KEY = "phase3-secret-key-for-local-test";
 process.env.S3_FORCE_PATH_STYLE = "true";
 
-const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumRouter }, { assessmentRouter }, { attendanceRouter }, { reportCardRouter }, { teacherTimetableRouter }, { admissionRouter }, { admissionPublicRouter }, { documentScanRouter }, { razorpaySchoolFeeWebhookRouter }, { parentRouter }, { studentRouter }, { decryptInvitationPayload }, { issueAccessToken }, { withTenantContext }, { hasSchoolPermission }] = await Promise.all([
+const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumRouter }, { assessmentRouter }, { attendanceRouter }, { reportCardRouter }, { teacherTimetableRouter }, { admissionRouter }, { admissionPublicRouter }, { documentScanRouter }, { razorpaySchoolFeeWebhookRouter }, { hrRouter }, { payrollRouter }, { parentRouter }, { studentRouter }, { decryptInvitationPayload }, { issueAccessToken }, { withTenantContext }, { hasSchoolPermission }] = await Promise.all([
   import("../../src/lib/prisma.js"),
   import("../../src/modules/organizations/organization.routes.js"),
   import("../../src/modules/schools/school-config.routes.js"),
@@ -98,6 +98,8 @@ const [{ prisma }, { organizationRouter }, { schoolConfigRouter }, { curriculumR
   import("../../src/modules/admissions/admission.public.routes.js"),
   import("../../src/modules/documents/document.routes.js"),
   import("../../src/modules/billing/razorpay-school-fee-webhook.routes.js"),
+  import("../../src/modules/hr/hr.routes.js"),
+  import("../../src/modules/payroll/payroll.routes.js"),
   import("../../src/modules/parents/parent.routes.js"),
   import("../../src/modules/students/student.routes.js"),
   import("../../src/modules/parents/parent-invitations.js"),
@@ -115,6 +117,8 @@ let parentUserId = "";
 const parentSessionId = `p3-parent-session-${randomUUID()}`;
 const phase5UserIds: string[] = [];
 const phase5SessionIds: string[] = [];
+const phase7UserIds: string[] = [];
+const phase7SessionIds: string[] = [];
 let studentUserId = "";
 const studentSessionId = `p4-student-session-${randomUUID()}`;
 const applicantEmail = `p3-family-${randomUUID()}@example.invalid`;
@@ -126,6 +130,8 @@ app.use("/api/v1", admissionPublicRouter);
 app.use("/api/v1", documentScanRouter);
 app.use("/api/v1/webhooks/razorpay-school-fees", razorpaySchoolFeeWebhookRouter);
 app.use("/api/v1", parentRouter);
+app.use("/api/v1", hrRouter);
+app.use("/api/v1", payrollRouter);
 app.use("/api/v1/organizations", organizationRouter);
 app.use("/api/v1/schools", schoolConfigRouter);
 app.use("/api/v1/curriculum", curriculumRouter);
@@ -414,6 +420,56 @@ try {
       report("signed payment callback is forgery-resistant, idempotent, posts a balanced journal, updates invoice/charge, and issues receipts to Parent and Student", forgedWebhook.status === 401 && phase6Webhook.status === 200 && phase6WebhookReplay.status === 200 && phase6WebhookReplay.body.duplicate === true && Number(phase6Ledger.charge?.amountPaid) === 1234.56 && phase6Ledger.charge?.status === "PAID" && Number(phase6Ledger.invoice?.amountDue) === 0 && phase6Ledger.invoice?.status === "PAID" && phase6Ledger.payment?.feeReceipt?.receiptNumber && phase6PaidFee?.payments?.some((payment: { reference: string; feeReceipt?: { receiptNumber: string } }) => payment.reference === `RAZORPAY:${paymentId}` && Boolean(payment.feeReceipt?.receiptNumber)) && phase6StudentFees.status === 200 && phase6StudentPaidFee?.payments?.some((payment: { reference: string; feeReceipt?: { receiptNumber: string } }) => payment.reference === `RAZORPAY:${paymentId}` && Boolean(payment.feeReceipt?.receiptNumber)) && journalBalanced && phase6Ledger.event?.processingStatus === "PROCESSED");
       console.log("P595 Phase 6 restricted-role Razorpay fee acceptance: PASS");
     }
+
+    if (process.env.RUN_PHASE7_ACCEPTANCE === "true") {
+      const hrBase = `${api}/${organization.id}/${school.id}/hr`;
+      const payrollBase = `${api}/${organization.id}/${school.id}/payroll`;
+      const phase7StaffUserId = `p7-staff-${randomUUID()}`;
+      const phase7StaffSessionId = `p7-staff-session-${randomUUID()}`;
+      phase7UserIds.push(phase7StaffUserId);
+      phase7SessionIds.push(phase7StaffSessionId);
+      await prisma.user.create({ data: { id: phase7StaffUserId, email: `p7-staff-${randomUUID()}@example.invalid`, displayName: "Phase 7 Staff", passwordHash: "unused-acceptance-password-hash", emailVerifiedAt: new Date() } });
+      await prisma.userSession.create({ data: { id: phase7StaffSessionId, userId: phase7StaffUserId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60 * 60 * 1000) } });
+      const phase7StaffToken = await issueAccessToken({ sub: phase7StaffUserId, sessionId: phase7StaffSessionId });
+      const phase7Staff = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, async tx => {
+        await tx.organizationMembership.create({ data: { userId: phase7StaffUserId, organizationId: organization.id, status: "ACTIVE", joinedAt: new Date() } });
+        await tx.schoolMembership.create({ data: { userId: phase7StaffUserId, organizationId: organization.id, schoolId: school.id, status: "ACTIVE", joinedAt: new Date() } });
+        await Promise.all(Array.from({ length: 7 }, (_, dayOfWeek) => tx.schoolDayConfiguration.upsert({ where: { schoolId_dayOfWeek: { schoolId: school.id, dayOfWeek } }, create: { organizationId: organization.id, schoolId: school.id, dayOfWeek, isWorkingDay: dayOfWeek >= 1 && dayOfWeek <= 5 }, update: { isWorkingDay: dayOfWeek >= 1 && dayOfWeek <= 5 } })));
+        const first = await tx.staffMember.create({ data: { organizationId: organization.id, schoolId: school.id, employeeNumber: `P7-${randomUUID().slice(0, 7)}`, firstName: "Leave", lastName: "Staff", status: "ACTIVE", userId: phase7StaffUserId, dateOfJoining: new Date("2027-03-01T00:00:00Z"), createdBy: ownerId } });
+        const second = await tx.staffMember.create({ data: { organizationId: organization.id, schoolId: school.id, employeeNumber: `P7-${randomUUID().slice(0, 7)}`, firstName: "Prorated", lastName: "Staff", status: "ACTIVE", dateOfJoining: new Date("2027-03-08T00:00:00Z"), createdBy: ownerId } });
+        return { first, second };
+      });
+      const structure = await request(app).post(`${payrollBase}/structures`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({ name: "P7 Monthly Salary", baseSalary: 30000, components: [{ name: "HRA", kind: "earning", calculation: "percent", value: 20 }, { name: "PF", kind: "deduction", calculation: "percent", value: 12 }] });
+      const structureId = structure.body.data?.id as string;
+      const assignFirst = await request(app).post(`${payrollBase}/assignments`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({ staffMemberId: phase7Staff.first.id, structureId, effectiveFrom: "2027-03-01T00:00:00.000Z" });
+      const assignSecond = await request(app).post(`${payrollBase}/assignments`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({ staffMemberId: phase7Staff.second.id, structureId, effectiveFrom: "2027-03-01T00:00:00.000Z" });
+      report("payroll structures and effective salary assignments are tenant scoped and persisted", structure.status === 201 && assignFirst.status === 201 && assignSecond.status === 201);
+
+      const invalidLeave = await request(app).post(`${api}/staff/me/${organization.id}/${school.id}/hr/leave`).set("Authorization", `Bearer ${phase7StaffToken}`).send({ leaveType: "UNPAID", startDate: "2027-02-30", endDate: "2027-03-01" });
+      const leave = await request(app).post(`${api}/staff/me/${organization.id}/${school.id}/hr/leave`).set("Authorization", `Bearer ${phase7StaffToken}`).send({ leaveType: "UNPAID", startDate: "2027-03-15", endDate: "2027-03-16", reason: "Family care" });
+      const overlappingLeave = await request(app).post(`${api}/staff/me/${organization.id}/${school.id}/hr/leave`).set("Authorization", `Bearer ${phase7StaffToken}`).send({ leaveType: "Annual", startDate: "2027-03-16", endDate: "2027-03-17", reason: "Overlapping request" });
+      const leaveId = leave.body.data?.id as string;
+      const selfApproval = await request(app).post(`${hrBase}/leave/${leaveId}/review`).set("Authorization", `Bearer ${phase7StaffToken}`).send({ status: "APPROVED" });
+      const leaveApproval = await request(app).post(`${hrBase}/leave/${leaveId}/review`).set("Authorization", `Bearer ${ownerToken}`).send({ status: "APPROVED", reviewNote: "Approved by independent school administrator" });
+      if (!(invalidLeave.status === 400 && leave.status === 201 && Number(leave.body.data?.days) === 2 && overlappingLeave.status === 409 && selfApproval.status === 403 && leaveApproval.status === 200)) console.log("Phase 7 leave responses:", { invalid: { status: invalidLeave.status, body: invalidLeave.body }, leave: { status: leave.status, body: leave.body }, overlap: { status: overlappingLeave.status, body: overlappingLeave.body }, selfApproval: { status: selfApproval.status, body: selfApproval.body }, approval: { status: leaveApproval.status, body: leaveApproval.body } });
+      report("staff leave uses strict dates, school working days, overlap protection and independent approval", invalidLeave.status === 400 && leave.status === 201 && Number(leave.body.data?.days) === 2 && overlappingLeave.status === 409 && selfApproval.status === 403 && leaveApproval.status === 200);
+
+      const payrollRun = await request(app).post(`${payrollBase}/runs`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({ periodYear: 2027, periodMonth: 3 });
+      const payrollRunId = payrollRun.body.data?.id as string;
+      const payrollRunItems = payrollRun.body.data?.items as Array<{ staffMemberId: string; baseSalary: number; earnings: number; deductions: number; netPay: number; periodWorkingDays: number; paidDays: number; unpaidLeaveDays: number }> | undefined;
+      const leaveItem = payrollRunItems?.find(item => item.staffMemberId === phase7Staff.first.id);
+      const joinerItem = payrollRunItems?.find(item => item.staffMemberId === phase7Staff.second.id);
+      const independentApproval = await request(app).post(`${payrollBase}/runs/${payrollRunId}/approve`).set("Authorization", `Bearer ${phase5ReviewerToken}`).send({});
+      const payrollApproval = await request(app).post(`${payrollBase}/runs/${payrollRunId}/approve`).set("Authorization", `Bearer ${ownerToken}`).send({});
+      const paidWithoutEvidence = await request(app).post(`${payrollBase}/runs/${payrollRunId}/pay`).set("Authorization", `Bearer ${ownerToken}`).send({});
+      const payslips = await request(app).get(`${api}/staff/me/${organization.id}/${school.id}/payroll/payslips`).set("Authorization", `Bearer ${phase7StaffToken}`);
+      const payrollAccounting = await withTenantContext(prisma, { organizationId: organization.id, schoolId: school.id, userId: ownerId }, async tx => ({ run: await tx.payrollRun.findFirst({ where: { id: payrollRunId }, select: { status: true, totalGross: true, totalDeductions: true, totalNet: true, approvedBy: true } }), journal: await tx.accountingJournalEntry.findFirst({ where: { organizationId: organization.id, schoolId: school.id, sourceType: "PAYROLL_ACCRUAL", sourceId: payrollRunId }, include: { lines: true } }), audits: await tx.auditLog.count({ where: { organizationId: organization.id, schoolId: school.id, resourceType: "PayrollRun", resourceId: payrollRunId, action: { in: ["payroll.run.generated", "payroll.run.approved"] } } }) }));
+      const accrualBalanced = payrollAccounting.journal && payrollAccounting.journal.lines.reduce((sum, line) => sum + Math.round(Number(line.debit) * 100), 0) === payrollAccounting.journal.lines.reduce((sum, line) => sum + Math.round(Number(line.credit) * 100), 0);
+      const phase7PayrollPassed = payrollRun.status === 201 && leaveItem?.periodWorkingDays === 23 && leaveItem.unpaidLeaveDays === 2 && leaveItem.paidDays === 21 && Number(leaveItem.baseSalary) === 30000 && Number(leaveItem.deductions) === 6208.7 && Number(leaveItem.netPay) === 29791.3 && Boolean(joinerItem && Number(joinerItem.baseSalary) < 30000 && joinerItem.paidDays < joinerItem.periodWorkingDays) && independentApproval.status === 403 && payrollApproval.status === 200 && paidWithoutEvidence.status === 400 && payrollAccounting.run?.status === "APPROVED" && payrollAccounting.run.approvedBy === ownerId && Boolean(accrualBalanced) && payrollAccounting.audits >= 2 && payslips.status === 200 && payslips.body.data?.some((item: { staffMemberId: string; baseSalary: number; unpaidLeaveDays: number }) => item.staffMemberId === phase7Staff.first.id && Number(item.baseSalary) === 30000 && item.unpaidLeaveDays === 2);
+      if (!phase7PayrollPassed) console.log("Phase 7 payroll evidence:", JSON.stringify({ run: { status: payrollRun.status, body: payrollRun.body }, leaveItem, joinerItem, independentApproval: { status: independentApproval.status, body: independentApproval.body }, approval: { status: payrollApproval.status, body: payrollApproval.body }, paidWithoutEvidence: { status: paidWithoutEvidence.status, body: paidWithoutEvidence.body }, accounting: { run: payrollAccounting.run, journal: payrollAccounting.journal, audits: payrollAccounting.audits, balanced: accrualBalanced }, payslips: { status: payslips.status, body: payslips.body } }));
+      report("payroll prorates employment and unpaid leave, rejects self approval, accrues a balanced journal, exposes a linked payslip and refuses unsupported payout", phase7PayrollPassed);
+      console.log("P598 Phase 7 restricted-role payroll/leave acceptance: PASS");
+    }
   }
 
   if (process.env.RUN_PHASE4_ACCEPTANCE === "true") {
@@ -467,8 +523,8 @@ try {
   console.log("P592 Phase 3 restricted-role admission-to-enrollment acceptance: PASS");
 } finally {
   globalThis.fetch = originalFetch;
-  await prisma.userSession.deleteMany({ where: { id: { in: [ownerSessionId, deniedSessionId, parentSessionId, studentSessionId, ...phase5SessionIds] } } }).catch(() => undefined);
-  await prisma.user.deleteMany({ where: { id: { in: [ownerId, deniedUserId, ...(parentUserId ? [parentUserId] : []), ...(studentUserId ? [studentUserId] : []), ...phase5UserIds] } } }).catch(() => undefined);
+  await prisma.userSession.deleteMany({ where: { id: { in: [ownerSessionId, deniedSessionId, parentSessionId, studentSessionId, ...phase5SessionIds, ...phase7SessionIds] } } }).catch(() => undefined);
+  await prisma.user.deleteMany({ where: { id: { in: [ownerId, deniedUserId, ...(parentUserId ? [parentUserId] : []), ...(studentUserId ? [studentUserId] : []), ...phase5UserIds, ...phase7UserIds] } } }).catch(() => undefined);
   await prisma.$disconnect();
   await new Promise<void>(resolve => objectServer.close(() => resolve()));
 }
